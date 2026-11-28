@@ -1,0 +1,157 @@
+<?php
+
+use Illuminate\Support\Facades\Route;
+use App\Models\Plan;
+use App\Http\Controllers\Auth\EmailVerificationNotificationController;
+use App\Http\Controllers\DeveloperController;
+use App\Http\Controllers\SchoolApplicationController;
+use App\Http\Controllers\SchoolDashboardController;
+use App\Http\Controllers\SchoolSetupController;
+use App\Http\Controllers\SchoolInvitationController;
+use App\Http\Controllers\StudentController;
+use App\Http\Controllers\SchoolStaffController;
+use App\Http\Controllers\SubjectController;
+use App\Http\Controllers\TeachingAssignmentController;
+use App\Http\Controllers\PromotionTransferController;
+use App\Http\Controllers\TimetableController;
+use Inertia\Inertia;
+
+
+Route::get('/', function () {
+    return Inertia::render('Welcome', [
+        'plans' => Plan::query()->where('is_active', true)->orderBy('price_pkr')->get(['id', 'name', 'description', 'price_pkr', 'duration_months', 'features']),
+        'contact' => config('school.contact'),
+    ]);
+})->name('home');
+
+Route::get('/admin/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->name('admin.login');
+Route::get('/developer/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->name('developer.login');
+
+Route::get('/school-application', [SchoolApplicationController::class, 'create'])->name('school-application.create');
+Route::post('/school-application', [SchoolApplicationController::class, 'store'])->middleware('throttle:5,1')->name('school-application.store');
+Route::get('/school-application/received/{reference}', [SchoolApplicationController::class, 'received'])->name('school-application.received');
+Route::get('/school-admin/invitation/{token}', [SchoolInvitationController::class, 'show'])->name('school-invitation.accept');
+Route::post('/school-admin/invitation/{token}', [SchoolInvitationController::class, 'accept'])->middleware('throttle:5,1')->name('school-invitation.store');
+
+Route::middleware(['auth', 'verified'])->group(function () {
+    Route::get('dashboard', fn () => Inertia::render('Dashboard'))->middleware('role:student,teacher')->name('dashboard');
+    Route::get('/admin/dashboard', SchoolDashboardController::class)->middleware('role:school_admin')->name('admin.dashboard');
+    Route::middleware('role:school_admin')->prefix('admin/students')->name('admin.students.')->controller(StudentController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/admit', 'create')->name('create');
+        Route::post('/', 'store')->name('store');
+        Route::patch('/{student}/details', 'updateSection')->whereNumber('student')->name('details.update');
+        Route::post('/{student}/portal-password', 'resetPortalPassword')->whereNumber('student')->name('portal-password.reset');
+        Route::get('/{student}/photo', 'photo')->whereNumber('student')->name('photo');
+        Route::put('/{student}', 'update')->whereNumber('student')->name('update');
+        Route::delete('/{student}', 'archive')->whereNumber('student')->name('archive');
+        Route::get('/{student}', 'show')->whereNumber('student')->name('show');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/staff')->name('admin.staff.')->controller(SchoolStaffController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/add', 'create')->name('create');
+        Route::post('/', 'store')->name('store');
+        Route::patch('/{staff}/details', 'updateSection')->whereNumber('staff')->name('details.update');
+        Route::post('/{staff}/portal-password', 'resetPassword')->whereNumber('staff')->name('password.reset');
+        Route::get('/{staff}/photo', 'photo')->whereNumber('staff')->name('photo');
+        Route::get('/{staff}/documents/{document}', 'document')->whereNumber('staff')->whereNumber('document')->name('documents.show');
+        Route::delete('/{staff}', 'archive')->whereNumber('staff')->name('archive');
+        Route::get('/{staff}', 'show')->whereNumber('staff')->name('show');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/classes')->name('admin.classes.')->controller(SchoolSetupController::class)->group(function () {
+        Route::get('/', 'classes')->name('index');
+        Route::post('/', 'storeClass')->name('store');
+        Route::put('/{schoolClass}', 'updateClass')->whereNumber('schoolClass')->name('update');
+        Route::delete('/{schoolClass}', 'archiveClass')->whereNumber('schoolClass')->name('archive');
+        Route::post('/{schoolClass}/sections', 'storeSection')->whereNumber('schoolClass')->name('sections.store');
+        Route::patch('/{schoolClass}/sections/{section}', 'updateSection')->whereNumber('schoolClass')->whereNumber('section')->name('sections.update');
+        Route::delete('/{schoolClass}/sections/{section}', 'archiveSection')->whereNumber('schoolClass')->whereNumber('section')->name('sections.archive');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/subjects')->name('admin.subjects.')->controller(SubjectController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::post('/', 'store')->name('store');
+        Route::put('/{subject}', 'update')->whereNumber('subject')->name('update');
+        Route::patch('/{subject}/status', 'setStatus')->whereNumber('subject')->name('status');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/teaching-assignments')->name('admin.teaching-assignments.')->controller(TeachingAssignmentController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::put('/', 'save')->name('save');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/transfers')->name('admin.transfers.')->controller(PromotionTransferController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::post('/promote', 'promote')->name('promote');
+        Route::post('/within-school', 'transferWithinSchool')->name('within-school');
+        Route::post('/transfer-out', 'transferOut')->name('transfer-out');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/timetable')->name('admin.timetable.')->controller(TimetableController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::put('/settings', 'saveSettings')->name('settings');
+        Route::put('/targets', 'saveTargets')->name('targets');
+        Route::post('/entries', 'saveEntry')->name('entries.store');
+        Route::delete('/entries/{entry}', 'deleteEntry')->whereNumber('entry')->name('entries.destroy');
+        Route::post('/generate', 'generate')->name('generate');
+    });
+    Route::get('/admin/pages/{page}', function (string $page) {
+        if ($page === 'classes') {
+            return redirect()->route('admin.classes.index');
+        }
+        if ($page === 'staff') {
+            return redirect()->route('admin.staff.index');
+        }
+        if ($page === 'admissions') {
+            return redirect()->route('admin.students.index');
+        }
+        if ($page === 'subjects') {
+            return redirect()->route('admin.subjects.index');
+        }
+        if ($page === 'transfers') {
+            return redirect()->route('admin.transfers.index');
+        }
+        if ($page === 'timetable') {
+            return redirect()->route('admin.timetable.index');
+        }
+
+        $titles = [
+            'students' => 'Students', 'parents' => 'Parents & guardians',
+            'staff' => 'Staff & teachers', 'staff-attendance' => 'Staff attendance', 'transfers' => 'Promotion & transfers',
+            'calendar' => 'Academic calendar', 'subjects' => 'Subjects', 'timetable' => 'Timetable',
+            'attendance' => 'Student attendance', 'attendance-reports' => 'Attendance reports', 'exams' => 'Exams',
+            'marks' => 'Enter marks', 'results' => 'Results & report cards', 'fees' => 'Fees & fee structure',
+            'payments' => 'Invoices & payments', 'fee-reports' => 'Fee reports', 'communication' => 'Notices & messages',
+            'library' => 'Library', 'transport' => 'Transport', 'hostel' => 'Hostel', 'inventory' => 'Inventory',
+            'payroll' => 'Payroll', 'certificates' => 'Certificates', 'reports' => 'Reports', 'user-access' => 'User access',
+            'audit-log' => 'Audit log', 'settings' => 'School settings', 'help' => 'Help & support',
+        ];
+
+        abort_unless(isset($titles[$page]), 404);
+        $school = request()->user()->school()->firstOrFail();
+
+        return Inertia::render('school-admin/ComingSoon', ['page' => $titles[$page], 'schoolName' => $school->name]);
+    })->middleware('role:school_admin')->name('admin.pages.show');
+    Route::middleware('role:school_admin')->prefix('admin/setup')->name('admin.setup.')->controller(SchoolSetupController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::post('/academic-years', 'storeAcademicYear')->name('academic-years.store');
+        Route::put('/academic-years/{academicYear}', 'updateAcademicYear')->name('academic-years.update');
+        Route::post('/holidays', 'storeHoliday')->name('holidays.store');
+        Route::post('/holidays/categories', 'storeHolidayCategory')->name('holidays.categories.store');
+        Route::put('/holidays/{holiday}', 'updateHoliday')->whereNumber('holiday')->name('holidays.update');
+        Route::delete('/holidays/{holiday}', 'destroyHoliday')->whereNumber('holiday')->name('holidays.destroy');
+        Route::post('/classes', 'storeClass')->name('classes.store');
+        Route::put('/classes/{schoolClass}', 'updateClass')->name('classes.update');
+        Route::delete('/classes/{schoolClass}', 'archiveClass')->name('classes.archive');
+    });
+    Route::prefix('developer')->name('developer.')->middleware('role:platform_admin')->group(function () {
+        Route::get('/', [DeveloperController::class, 'dashboard'])->name('dashboard');
+        Route::post('/plans', [DeveloperController::class, 'storePlan'])->name('plans.store');
+        Route::put('/plans/{plan}', [DeveloperController::class, 'updatePlan'])->name('plans.update');
+        Route::post('/schools', [DeveloperController::class, 'storeSchool'])->name('schools.store');
+        Route::post('/applications/{application}/review', [DeveloperController::class, 'reviewPayment'])->name('applications.review');
+        Route::get('/payments/{payment}/receipt', [DeveloperController::class, 'receipt'])->name('payments.receipt');
+    });
+});
+
+Route::post('/email/verification-notification', [EmailVerificationNotificationController::class, 'store'])
+    ->middleware(['auth', 'throttle:6,1'])
+    ->name('verification.send');
+
+require __DIR__.'/settings.php';

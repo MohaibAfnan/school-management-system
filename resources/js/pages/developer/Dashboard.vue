@@ -1,0 +1,51 @@
+<script setup lang="ts">
+import { Head, Form, Link } from '@inertiajs/vue3';
+import AppPageShell from '@/components/AppPageShell.vue';
+type Plan = { id: number; name: string; code: string; description: string | null; price_pkr: number; duration_months: number; features: string[] | null; is_active: boolean };
+type Application = { id: number; reference: string; school_name: string; school_email: string; school_phone: string; city: string; province: string; administrator_name: string; administrator_email: string; administrator_phone: string; status: string; plan: Plan; payments: { id: number; amount_pkr: number; transaction_reference: string | null; status: string }[] };
+defineProps<{ stats: { schools: number; activeSchools: number; pendingApplications: number; plans: number }; plans: Plan[]; applications: Application[] }>();
+const money = (amount: number) => `PKR ${amount.toLocaleString()}`;
+</script>
+<template>
+    <AppPageShell wide :show-sign-in="false">
+        <Head title="Developer dashboard" />
+        <template #actions>
+            <Link href="/logout" method="post" as="button" class="rounded-lg border border-[#d6e1e9] px-4 py-2 text-sm font-semibold text-[#425b70] transition hover:bg-white">Sign out</Link>
+        </template>
+            <section class="mb-7 rounded-3xl bg-[#17324d] p-7 text-white sm:p-9"><p class="text-sm font-semibold text-[#a8dcd4]">Platform operations</p><h1 class="mt-2 text-3xl font-semibold">Developer dashboard</h1><p class="mt-2 text-white/70">Manage subscription pricing, verify school payments, and provision schools that contacted you directly.</p></section>
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><article v-for="(value, label) in { 'Schools': stats.schools, 'Active schools': stats.activeSchools, 'Payments to review': stats.pendingApplications, 'Plans': stats.plans }" :key="label" class="rounded-2xl border border-[#e2eaf0] bg-white p-5"><p class="text-sm text-[#708496]">{{ label }}</p><p class="mt-2 text-3xl font-semibold">{{ value }}</p></article></div>
+            <div v-if="($page.props.flash as any)?.success" class="mt-6 rounded-xl bg-emerald-50 p-4 text-emerald-800">{{ ($page.props.flash as any).success }}</div>
+            <div v-if="Object.keys($page.props.errors).length" role="alert" class="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ Object.values($page.props.errors).flat().join(' ') }}</div>
+
+            <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6">
+                <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-semibold">Subscription plans</h2><p class="mt-1 text-sm text-[#708496]">Only active plans appear on the public school application page.</p></div><a href="#new-plan" class="rounded-lg bg-[#17324d] px-4 py-2 text-sm font-semibold text-white">Add plan</a></div>
+                <div class="mt-5 grid gap-4 lg:grid-cols-2">
+                    <article v-for="plan in plans" :key="plan.id" class="rounded-xl border border-[#e2eaf0] p-5">
+                        <div class="mb-4 flex justify-between"><strong>{{ plan.name }}</strong><span class="text-xs" :class="plan.is_active ? 'text-emerald-700' : 'text-slate-500'">{{ plan.is_active ? 'Active' : 'Hidden' }}</span></div>
+                        <Form :action="`/developer/plans/${plan.id}`" method="put" class="grid gap-3 sm:grid-cols-2">
+                            <input name="name" :value="plan.name" required class="rounded-lg border p-2" aria-label="Plan name" />
+                            <input name="code" :value="plan.code" required class="rounded-lg border p-2" aria-label="Plan code" />
+                            <input name="price_pkr" type="number" min="1" :value="plan.price_pkr" required class="rounded-lg border p-2" aria-label="Price in PKR" />
+                            <input name="duration_months" type="number" min="1" max="36" :value="plan.duration_months" required class="rounded-lg border p-2" aria-label="Duration in months" />
+                            <textarea name="description" :value="plan.description ?? ''" class="rounded-lg border p-2 sm:col-span-2" aria-label="Plan description" />
+                            <textarea name="features_text" :value="(plan.features ?? []).join('\n')" class="rounded-lg border p-2 sm:col-span-2" aria-label="One feature per line" />
+                            <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="is_active" value="1" :checked="plan.is_active" /> Show this plan to schools</label>
+                            <button class="rounded-lg bg-[#168f82] px-3 py-2 text-sm font-semibold text-white">Save changes</button>
+                        </Form>
+                        <p class="mt-2 text-sm font-semibold">{{ money(plan.price_pkr) }} / {{ plan.duration_months }} months</p>
+                    </article>
+                    <article id="new-plan" class="rounded-xl border border-dashed border-[#9eb5c5] p-5"><h3 class="font-semibold">Create a plan</h3><Form action="/developer/plans" method="post" class="mt-4 grid gap-3 sm:grid-cols-2"><input name="name" required placeholder="Plan name" class="rounded-lg border p-2" /><input name="code" required placeholder="Unique code, e.g. standard-annual" class="rounded-lg border p-2" /><input name="price_pkr" type="number" min="1" required placeholder="Price in PKR" class="rounded-lg border p-2" /><input name="duration_months" type="number" min="1" max="36" value="12" required placeholder="Months" class="rounded-lg border p-2" /><textarea name="description" placeholder="Description" class="rounded-lg border p-2 sm:col-span-2" /><textarea name="features_text" placeholder="One feature per line" class="rounded-lg border p-2 sm:col-span-2" /><label class="flex items-center gap-2 text-sm"><input type="checkbox" name="is_active" value="1" /> Publish now</label><button class="rounded-lg bg-[#17324d] px-3 py-2 text-sm font-semibold text-white">Create plan</button></Form></article>
+                </div>
+            </section>
+
+            <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6"><h2 class="text-xl font-semibold">School applications</h2><p class="mt-1 text-sm text-[#708496]">Open uploaded receipts privately and compare the amount and reference before confirming payment.</p>
+                <div v-if="!applications.length" class="mt-5 rounded-xl bg-[#f5f8fb] p-5 text-sm text-[#708496]">No applications are waiting for action.</div>
+                <article v-for="application in applications" :key="application.id" class="mt-5 rounded-xl border border-[#e2eaf0] p-5">
+                    <div class="flex flex-wrap justify-between gap-3"><div><h3 class="text-lg font-semibold">{{ application.school_name }}</h3><p class="text-sm text-[#708496]">{{ application.city }}, {{ application.province }} · {{ application.school_email }}</p></div><span class="h-fit rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{{ application.status.replaceAll('_', ' ') }}</span></div>
+                    <div class="mt-4 grid gap-4 text-sm sm:grid-cols-2"><div><p><strong>Plan:</strong> {{ application.plan.name }} · {{ money(application.plan.price_pkr) }}</p><p><strong>Admin:</strong> {{ application.administrator_name }} · {{ application.administrator_email }}</p><p><strong>Phone:</strong> {{ application.administrator_phone }}</p><p><strong>Reference:</strong> <span class="font-mono">{{ application.reference }}</span></p></div><div v-for="payment in application.payments" :key="payment.id" class="rounded-lg bg-[#f5f8fb] p-4"><p><strong>Paid:</strong> {{ money(payment.amount_pkr) }}</p><p><strong>Transaction:</strong> {{ payment.transaction_reference || 'Not provided' }}</p><a :href="`/developer/payments/${payment.id}/receipt`" class="mt-2 inline-block font-semibold text-[#168f82] underline">Open payment proof</a></div></div>
+                    <Form v-if="application.status === 'payment_submitted'" :action="`/developer/applications/${application.id}/review`" method="post" class="mt-4 flex flex-wrap gap-3"><input name="review_notes" placeholder="Optional note for your records" class="min-w-56 flex-1 rounded-lg border p-2" /><button name="decision" value="approve" class="rounded-lg bg-[#168f82] px-4 py-2 text-sm font-semibold text-white">Confirm received & activate</button><button name="decision" value="reject" class="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-700">Reject payment</button></Form>
+                </article>
+            </section>
+            <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6"><h2 class="text-xl font-semibold">Create a school for a direct customer</h2><p class="mt-1 text-sm text-[#708496]">Use after you agree a plan with a school by phone, WhatsApp, or email. Their admin receives a one-time setup link.</p><Form action="/developer/schools" method="post" class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"><input name="school_name" required placeholder="School name" class="rounded-lg border p-2" /><input name="school_email" type="email" required placeholder="School email" class="rounded-lg border p-2" /><input name="school_phone" required placeholder="School phone" class="rounded-lg border p-2" /><input name="school_address" required placeholder="Address" class="rounded-lg border p-2" /><input name="city" required placeholder="City" class="rounded-lg border p-2" /><input name="province" required placeholder="Province" class="rounded-lg border p-2" /><input name="administrator_name" required placeholder="Admin name" class="rounded-lg border p-2" /><input name="administrator_email" type="email" required placeholder="Admin email" class="rounded-lg border p-2" /><input name="administrator_phone" required placeholder="Admin phone" class="rounded-lg border p-2" /><select name="plan_id" required class="rounded-lg border p-2"><option value="">Choose active plan</option><option v-for="plan in plans.filter((item) => item.is_active)" :key="plan.id" :value="plan.id">{{ plan.name }} · {{ money(plan.price_pkr) }}</option></select><button class="rounded-lg bg-[#17324d] px-4 py-2 font-semibold text-white">Create school & send invitation</button></Form></section>
+    </AppPageShell>
+</template>

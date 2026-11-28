@@ -1,0 +1,289 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\AcademicYear;
+use App\Models\School;
+use App\Models\SchoolClass;
+use App\Models\SchoolClassSection;
+use App\Models\SchoolHoliday;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Inertia\Inertia;
+use Inertia\Response;
+
+class SchoolSetupController extends Controller
+{
+    private const HOLIDAY_CATEGORIES = ['public', 'religious', 'school', 'winter', 'summer', 'other'];
+
+    public function index(Request $request): Response
+    {
+        $school = $this->school($request);
+        $academicYears = $school->academicYears()->orderByDesc('start_date')->get();
+        $requestedYearId = $request->integer('academic_year_id');
+        $selectedYear = $requestedYearId
+            ? $academicYears->firstWhere('id', $requestedYearId)
+            : ($academicYears->firstWhere('is_current', true) ?? $academicYears->first());
+        abort_if($requestedYearId && ! $selectedYear, 404);
+
+        return Inertia::render('school-admin/AcademicSetup', [
+            'school' => $school->only('id', 'name'),
+            'academicYears' => $academicYears,
+            'selectedAcademicYearId' => $selectedYear?->id,
+            'holidays' => $school->holidays()->where(function ($query) use ($selectedYear): void {
+                $query->whereNull('academic_year_id');
+                if ($selectedYear) $query->orWhere('academic_year_id', $selectedYear->id);
+            })->orderBy('start_date')->get(),
+            'holidayCategories' => $school->holidayCategories()->orderBy('name')->pluck('name'),
+        ]);
+    }
+
+    public function storeHolidayCategory(Request $request): RedirectResponse
+    {
+        $school = $this->school($request);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:60', Rule::unique('school_holiday_categories', 'name')->where('school_id', $school->id)],
+        ]);
+
+        if (in_array(mb_strtolower($data['name']), self::HOLIDAY_CATEGORIES, true)) {
+            return back()->withErrors(['name' => 'That name is already one of the built-in categories.']);
+        }
+
+        $school->holidayCategories()->create($data);
+
+        return back()->with('success', 'Custom holiday category added.');
+    }
+
+    public function storeHoliday(Request $request): RedirectResponse
+    {
+        $school = $this->school($request);
+        $data = $this->validateHoliday($request, $school);
+        $data['academic_year_id'] = $data['recurrence'] === 'yearly' ? null : ($data['academic_year_id'] ?? null);
+        $school->holidays()->create($data);
+
+        return back()->with('success', 'Holiday added to the school calendar.');
+    }
+
+    public function updateHoliday(Request $request, SchoolHoliday $holiday): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($holiday->school_id === $school->id, 404);
+        $data = $this->validateHoliday($request, $school);
+        $data['academic_year_id'] = $data['recurrence'] === 'yearly' ? null : ($data['academic_year_id'] ?? null);
+        $holiday->update($data);
+
+        return back()->with('success', 'Holiday updated.');
+    }
+
+    public function destroyHoliday(Request $request, SchoolHoliday $holiday): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($holiday->school_id === $school->id, 404);
+        $holiday->delete();
+
+        return back()->with('success', 'Holiday removed from the school calendar.');
+    }
+
+    public function classes(Request $request): Response
+    {
+        $school = $this->school($request);
+        $academicYears = $school->academicYears()->orderByDesc('start_date')->get();
+        $yearFilter = $request->input('academic_year_id');
+        $showAllYears = $yearFilter === 'all';
+        $requestedYearId = is_numeric($yearFilter) ? (int) $yearFilter : 0;
+        if ($requestedYearId) {
+            $selectedYear = $academicYears->firstWhere('id', $requestedYearId);
+        } elseif ($showAllYears) {
+            $selectedYear = null;
+        } else {
+            $selectedYear = $academicYears->firstWhere('is_current', true) ?? $academicYears->first();
+        }
+        abort_if($yearFilter !== null && ! $showAllYears && ! $selectedYear, 404);
+
+        $classes = $school->schoolClasses()
+            ->withCount(['students' => fn ($query) => $query->when($selectedYear, fn ($students) => $students->where('academic_year_id', $selectedYear->id))->where('status', 'active')])
+            ->with(['sections' => fn ($query) => $query->withCount(['students' => fn ($students) => $students->when($selectedYear, fn ($students) => $students->where('academic_year_id', $selectedYear->id))->where('status', 'active')])->orderBy('name')])
+            ->orderBy('sort_order')->orderBy('name')->get();
+
+        return Inertia::render('school-admin/Classes', [
+            'schoolName' => $school->name,
+            'academicYears' => $academicYears->map(fn ($year) => $year->only('id', 'name', 'is_current')),
+            'selectedAcademicYearId' => $showAllYears ? 'all' : $selectedYear?->id,
+            'classes' => $classes,
+        ]);
+    }
+
+    public function storeAcademicYear(Request $request): RedirectResponse
+    {
+        $school = $this->school($request);
+        $data = $this->validateAcademicYear($request, $school);
+
+        $academicYear = DB::transaction(function () use ($school, $data): AcademicYear {
+            if ($data['is_current']) {
+                $school->academicYears()->update(['is_current' => false]);
+            }
+
+            return $school->academicYears()->create($data);
+        });
+
+        return redirect()->route('admin.setup.index', ['academic_year_id' => $academicYear->id])
+            ->with('success', 'Academic year added.');
+    }
+
+    public function updateAcademicYear(Request $request, AcademicYear $academicYear): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($academicYear->school_id === $school->id, 404);
+        $data = $this->validateAcademicYear($request, $school, $academicYear->id);
+
+        DB::transaction(function () use ($school, $academicYear, $data): void {
+            if ($data['is_current']) {
+                $school->academicYears()->whereKeyNot($academicYear->id)->update(['is_current' => false]);
+            }
+
+            $academicYear->update($data);
+        });
+
+        return back()->with('success', 'Academic year updated.');
+    }
+
+    public function storeClass(Request $request): RedirectResponse
+    {
+        $school = $this->school($request);
+        $data = $this->validateClass($request, $school);
+
+        DB::transaction(function () use ($school, $data): void {
+            $sections = $this->sectionsFrom($data['sections'] ?? '');
+            $class = $school->schoolClasses()->create(collect($data)->except('sections')->all());
+            foreach ($sections as $section) {
+                $class->sections()->create(['name' => $section]);
+            }
+        });
+
+        return back()->with('success', 'Class and sections created.');
+    }
+
+    public function updateClass(Request $request, SchoolClass $schoolClass): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($schoolClass->school_id === $school->id, 404);
+        $data = $this->validateClass($request, $school, $schoolClass->id);
+
+        DB::transaction(function () use ($schoolClass, $data): void {
+            $schoolClass->update(collect($data)->except('sections')->all());
+            if (array_key_exists('sections', $data)) {
+                $sectionNames = $this->sectionsFrom($data['sections'] ?? '');
+                $schoolClass->sections()->whereNotIn('name', $sectionNames)->update(['is_active' => false]);
+                foreach ($sectionNames as $name) {
+                    $schoolClass->sections()->updateOrCreate(['name' => $name], ['is_active' => true]);
+                }
+            }
+        });
+
+        return back()->with('success', 'Class and sections updated.');
+    }
+
+    public function archiveClass(Request $request, SchoolClass $schoolClass): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($schoolClass->school_id === $school->id, 404);
+        $schoolClass->update(['is_active' => false]);
+
+        return back()->with('success', 'Class archived. Existing records remain preserved.');
+    }
+
+    public function storeSection(Request $request, SchoolClass $schoolClass): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($schoolClass->school_id === $school->id && $schoolClass->is_active, 404);
+        $request->merge(['name' => trim((string) $request->input('name'))]);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:40', Rule::unique('school_class_sections', 'name')->where('school_class_id', $schoolClass->id)],
+            'capacity' => ['nullable', 'integer', 'min:1', 'max:65535'],
+        ]);
+        $data['name'] = trim($data['name']);
+        $schoolClass->sections()->create($data);
+
+        return back()->with('success', 'Section added.');
+    }
+
+    public function updateSection(Request $request, SchoolClass $schoolClass, SchoolClassSection $section): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($schoolClass->school_id === $school->id && $section->school_class_id === $schoolClass->id, 404);
+        $request->merge(['name' => trim((string) $request->input('name'))]);
+        $data = $request->validate([
+            'name' => ['required', 'string', 'max:40', Rule::unique('school_class_sections', 'name')->where('school_class_id', $schoolClass->id)->ignore($section->id)],
+            'capacity' => ['nullable', 'integer', 'min:1', 'max:65535'],
+            'is_active' => ['required', 'boolean'],
+        ]);
+        $data['name'] = trim($data['name']);
+        $section->update($data);
+
+        return back()->with('success', 'Section updated.');
+    }
+
+    public function archiveSection(Request $request, SchoolClass $schoolClass, SchoolClassSection $section): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($schoolClass->school_id === $school->id && $section->school_class_id === $schoolClass->id, 404);
+        $section->update(['is_active' => false]);
+
+        return back()->with('success', 'Section archived; student records remain preserved.');
+    }
+
+    private function school(Request $request): School
+    {
+        return $request->user()->school()->firstOrFail();
+    }
+
+    private function validateAcademicYear(Request $request, School $school, ?int $ignoreId = null): array
+    {
+        return $request->validate([
+            'name' => ['required', 'string', 'max:20', Rule::unique('academic_years', 'name')->where('school_id', $school->id)->ignore($ignoreId)],
+            'start_date' => ['required', 'date'],
+            'end_date' => ['required', 'date', 'after:start_date'],
+            'summer_break_start' => ['nullable', 'date'],
+            'summer_break_end' => ['nullable', 'date', 'after_or_equal:summer_break_start'],
+            'winter_break_start' => ['nullable', 'date'],
+            'winter_break_end' => ['nullable', 'date', 'after_or_equal:winter_break_start'],
+            'is_current' => ['required', 'boolean'],
+        ]);
+    }
+
+    private function validateHoliday(Request $request, School $school): array
+    {
+        return $request->validate([
+            'title' => ['required', 'string', 'max:120'],
+            'category' => ['required', 'string', 'max:60', Rule::in(array_merge(self::HOLIDAY_CATEGORIES, $school->holidayCategories()->pluck('name')->all()))],
+            'start_date' => ['required', 'date'],
+            'end_date' => ['required', 'date', 'after_or_equal:start_date'],
+            'recurrence' => ['required', Rule::in(['once', 'yearly'])],
+            'academic_year_id' => ['nullable', 'integer', Rule::exists('academic_years', 'id')->where('school_id', $school->id)],
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+    }
+
+    private function validateClass(Request $request, School $school, ?int $ignoreId = null): array
+    {
+        return $request->validate([
+            'name' => ['required', 'string', 'max:80'],
+            'code' => ['required', 'string', 'max:40', Rule::unique('school_classes', 'code')->where('school_id', $school->id)->ignore($ignoreId)],
+            'sort_order' => ['required', 'integer', 'min:0', 'max:65535'],
+            'sections' => ['nullable', 'string', 'max:1000'],
+            'is_active' => ['required', 'boolean'],
+        ]);
+    }
+
+    private function sectionsFrom(string $sections): array
+    {
+        return collect(preg_split('/[,\r\n]+/', $sections) ?: [])
+            ->map(fn (string $name) => trim($name))
+            ->filter()
+            ->unique(fn (string $name) => mb_strtolower($name))
+            ->values()
+            ->all();
+    }
+}
