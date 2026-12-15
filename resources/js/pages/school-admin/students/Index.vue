@@ -1,21 +1,30 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { ref, watch, onBeforeUnmount } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { UserPlus, Search, UsersRound, GraduationCap, CircleAlert, Copy, Check, Eye, Archive } from '@lucide/vue';
 import SchoolAdminLayout from '@/components/SchoolAdminLayout.vue';
 
 type StudentRow = { id: number; admission_number: string; first_name: string; middle_name: string | null; last_name: string; guardian_name: string | null; guardian_phone: string | null; admission_date: string | null; status: string; school_class: { name: string; code: string } | null; section: { name: string } | null; academic_year: { name: string } | null };
-const props = defineProps<{ schoolName: string; students: { data: StudentRow[]; current_page: number; last_page: number; total: number; links: { url: string | null; label: string; active: boolean }[] }; classes: { id: number; name: string; code: string }[]; sections: { id: number; name: string; school_class_id: number; class_name: string }[]; filters: { search?: string; class?: string; section?: string }; generatedCredentials: { rollNumber: string; password: string } | null; notice: string | null }>();
+const props = defineProps<{ schoolName: string; students: { data: StudentRow[]; current_page: number; last_page: number; total: number; links: { url: string | null; label: string; active: boolean }[] }; classes: { id: number; name: string; code: string }[]; sections: { id: number; name: string; school_class_id: number; class_name: string }[]; filters: { search?: string; class?: string; section?: string }; generatedCredentials: { rollNumber: string; loginId: string; password: string } | null; notice: string | null }>();
 const search = ref(props.filters.search ?? '');
 const classId = ref(props.filters.class ?? '');
 const sectionId = ref(props.filters.section ?? '');
 const copied = ref(false);
+const searching = ref(false);
+let cancelSearch: (() => void) | undefined;
 let timer: ReturnType<typeof setTimeout>;
 watch(classId, () => { sectionId.value = ''; });
 watch([search, classId, sectionId], () => {
     clearTimeout(timer);
-    timer = setTimeout(() => router.get('/admin/students', { search: search.value || undefined, class: classId.value || undefined, section: sectionId.value || undefined }, { preserveState: true, preserveScroll: true, replace: true }), 250);
+    cancelSearch?.();
+    timer = setTimeout(() => router.get('/admin/students', { search: search.value || undefined, class: classId.value || undefined, section: sectionId.value || undefined }, {
+        preserveState: true, preserveScroll: true, replace: true, only: ['students', 'filters'],
+        onCancelToken: (token) => { cancelSearch = () => token.cancel(); },
+        onStart: () => { searching.value = true; },
+        onFinish: () => { searching.value = false; },
+    }), 250);
 });
+onBeforeUnmount(() => { clearTimeout(timer); cancelSearch?.(); });
 const availableSections = () => props.sections.filter((section) => !classId.value || String(section.school_class_id) === classId.value);
 async function copyCredentials(value: string) { await navigator.clipboard.writeText(value); copied.value = true; setTimeout(() => copied.value = false, 1800); }
 function archiveStudent(student: StudentRow) { if (window.confirm(`Archive ${student.first_name} ${student.last_name}? Their records will be kept, but their portal access will be disabled.`)) useForm({}).delete(`/admin/students/${student.id}`, { preserveScroll: true }); }
@@ -31,7 +40,7 @@ function openStudent(id: number) { router.visit(`/admin/students/${id}`); }
         </header>
         <div v-if="notice" class="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900" role="status">{{ notice }}</div>
         <section v-if="generatedCredentials" class="mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-5 text-amber-950" role="alert">
-            <div class="flex gap-3"><CircleAlert class="mt-0.5 size-5 shrink-0 text-amber-700" /><div class="min-w-0 flex-1"><h3 class="font-semibold">Copy this one-time password now</h3><p class="mt-1 text-sm">For security, the password is shown once and cannot be retrieved later.</p><div class="mt-3 flex flex-wrap items-center gap-2"><span class="rounded-lg bg-white px-3 py-2 font-mono text-sm">Login: {{ generatedCredentials.rollNumber }}</span><span class="rounded-lg bg-white px-3 py-2 font-mono text-sm">Password: {{ generatedCredentials.password }}</span><button type="button" class="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-amber-100" @click="copyCredentials(`${generatedCredentials.rollNumber}\n${generatedCredentials.password}`)"><component :is="copied ? Check : Copy" class="size-4" />{{ copied ? 'Copied' : 'Copy credentials' }}</button></div></div></div>
+            <div class="flex gap-3"><CircleAlert class="mt-0.5 size-5 shrink-0 text-amber-700" /><div class="min-w-0 flex-1"><h3 class="font-semibold">Copy this one-time password now</h3><p class="mt-1 text-sm">For security, the password is shown once and cannot be retrieved later.</p><div class="mt-3 flex flex-wrap items-center gap-2"><span class="rounded-lg bg-white px-3 py-2 font-mono text-sm">Portal login ID: {{ generatedCredentials.loginId }}</span><span class="rounded-lg bg-white px-3 py-2 font-mono text-sm">Roll number: {{ generatedCredentials.rollNumber }}</span><span class="rounded-lg bg-white px-3 py-2 font-mono text-sm">Password: {{ generatedCredentials.password }}</span><button type="button" class="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-amber-100" @click="copyCredentials(`${generatedCredentials.loginId}\n${generatedCredentials.password}`)"><component :is="copied ? Check : Copy" class="size-4" />{{ copied ? 'Copied' : 'Copy login details' }}</button></div></div></div>
         </section>
         <div class="mt-6 grid grid-cols-2 gap-4 sm:max-w-md">
             <article class="rounded-2xl border border-[#e2eaf0] bg-white p-4 shadow-sm"><div class="flex items-center gap-3"><div class="rounded-xl bg-[#e8f5f2] p-2.5 text-[#168f82]"><UsersRound class="size-5" /></div><div><p class="text-xs text-[#708496]">Enrolled students</p><p class="text-xl font-semibold">{{ students.total }}</p></div></div></article>
@@ -39,7 +48,7 @@ function openStudent(id: number) { router.visit(`/admin/students/${id}`); }
         </div>
         <section class="mt-6 overflow-hidden rounded-2xl border border-[#e2eaf0] bg-white shadow-sm">
             <div class="flex flex-col gap-3 border-b border-[#edf1f4] p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-                <div><h3 class="font-semibold">Student directory</h3><p class="mt-1 text-xs text-[#8293a0]">{{ students.total }} records · Updates as you search</p></div>
+                <div><h3 class="font-semibold">Student directory</h3><p class="mt-1 text-xs text-[#8293a0]" role="status">{{ students.total }} records · {{ searching ? 'Searching…' : 'Updates as you search' }}</p></div>
                 <div class="grid gap-2 sm:grid-cols-[minmax(180px,1fr)_150px_150px]">
                     <label class="relative"><span class="sr-only">Search students</span><Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#94a3ae]" /><input v-model="search" type="search" placeholder="Name, guardian or roll no." class="h-10 w-full rounded-xl border border-[#dce6ed] pl-9 pr-3 text-sm outline-none focus:border-[#168f82] focus:ring-2 focus:ring-[#168f82]/10"></label>
                     <label><span class="sr-only">Filter by class</span><select v-model="classId" class="h-10 w-full rounded-xl border border-[#dce6ed] bg-white px-3 text-sm outline-none focus:border-[#168f82]"><option value="">All classes</option><option v-for="item in classes" :key="item.id" :value="String(item.id)">{{ item.name }}</option></select></label>

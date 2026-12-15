@@ -38,7 +38,7 @@ class TimetableController extends Controller
             'class_code' => $class->code, 'name' => $section->name,
         ]))->values();
 
-        $teachers = $school->staffProfiles()->where('staff_type', 'teacher')->where('status', 'active')
+        $teachers = $school->staffProfiles()->where('status', 'active')->whereHas('category', fn ($query) => $query->where('is_teaching', true))
             ->orderBy('first_name')->orderBy('last_name')
             ->get(['id', 'first_name', 'last_name', 'employee_number', 'designation', 'photo_path'])
             ->map(fn ($teacher) => [
@@ -77,7 +77,7 @@ class TimetableController extends Controller
 
             $assignmentRows = TeachingAssignment::query()->where('school_id', $school->id)
                 ->where('academic_year_id', $year->id)->whereIn('school_class_section_id', $sections->pluck('id'))
-                ->with(['subject:id,name,code', 'teacher:id,first_name,last_name,employee_number,designation,photo_path,staff_type,status'])
+                ->with(['subject:id,name,code', 'teacher:id,first_name,last_name,employee_number,designation,photo_path,status', 'teacher.category:id,name,is_teaching'])
                 ->orderBy('school_class_section_id')->get();
             $requirements = SchoolTimetableRequirement::query()->where('school_id', $school->id)
                 ->where('academic_year_id', $year->id)->get()->keyBy('teaching_assignment_id');
@@ -90,7 +90,7 @@ class TimetableController extends Controller
                 'teacher_id' => $assignment->teacher_profile_id,
                 'teacher' => $assignment->teacher ? trim($assignment->teacher->first_name.' '.$assignment->teacher->last_name) : null,
                 'teacher_number' => $assignment->teacher?->employee_number,
-                'teacher_active' => $assignment->teacher?->staff_type === 'teacher' && $assignment->teacher?->status === 'active',
+                'teacher_active' => $assignment->teacher?->category?->is_teaching && $assignment->teacher?->status === 'active',
                 'periods_per_week' => $requirements->get($assignment->id)?->periods_per_week ?? 0,
             ])->values();
 
@@ -351,12 +351,12 @@ class TimetableController extends Controller
 
         $assignmentRows = TeachingAssignment::query()->where('school_id', $school->id)->where('academic_year_id', $yearId)
             ->whereHas('section', fn ($query) => $query->where('is_active', true)->whereHas('schoolClass', fn ($class) => $class->where('is_active', true)))
-            ->with(['subject:id,name', 'teacher:id,staff_type,status'])->get();
+            ->with(['subject:id,name', 'teacher:id,status', 'teacher.category:id,name,is_teaching'])->get();
         $targets = SchoolTimetableRequirement::query()->where('school_id', $school->id)->where('academic_year_id', $yearId)->get()->keyBy('teaching_assignment_id');
         $inputs = $assignmentRows->map(fn ($row) => [
             'id' => $row->id, 'section_id' => $row->school_class_section_id,
             'subject_id' => $row->subject_id,
-            'teacher_id' => $row->teacher?->staff_type === 'teacher' && $row->teacher?->status === 'active' ? $row->teacher_profile_id : null,
+            'teacher_id' => $row->teacher?->category?->is_teaching && $row->teacher?->status === 'active' ? $row->teacher_profile_id : null,
             'target' => $targets->get($row->id)?->periods_per_week ?? 0,
         ])->all();
         $targetCount = array_sum(array_column($inputs, 'target'));

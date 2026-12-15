@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { Head, Form, Link } from '@inertiajs/vue3';
+import { Head, Form, Link, router } from '@inertiajs/vue3';
+import { ref } from 'vue';
 import AppPageShell from '@/components/AppPageShell.vue';
 type Plan = { id: number; name: string; code: string; description: string | null; price_pkr: number; duration_months: number; features: string[] | null; is_active: boolean };
 type Application = { id: number; reference: string; school_name: string; school_email: string; school_phone: string; city: string; province: string; administrator_name: string; administrator_email: string; administrator_phone: string; status: string; plan: Plan; payments: { id: number; amount_pkr: number; transaction_reference: string | null; status: string }[] };
-defineProps<{ stats: { schools: number; activeSchools: number; pendingApplications: number; plans: number }; plans: Plan[]; applications: Application[] }>();
+type Delivery = { id: number; recipient: string; subject: string; status: string; attempts: number; last_error: string | null; next_attempt_at: string | null };
+type Invitation = { id: number; name: string; email: string; expires_at: string; school: { name: string } };
+type Renewal = { id: number; amount_pkr: number; duration_months: number; payment_method: string; transaction_reference: string; school: { name: string }; plan: { name: string } };
+defineProps<{ stats: { schools: number; activeSchools: number; pendingApplications: number; plans: number }; plans: Plan[]; applications: Application[]; emailDeliveries: Delivery[]; invitations: Invitation[]; renewals: Renewal[] }>();
+const busy = ref<string | null>(null);
+function retry(url: string) {
+    if (busy.value) return;
+    busy.value = url;
+    router.post(url, {}, { preserveScroll: true, onFinish: () => { busy.value = null; } });
+}
 const money = (amount: number) => `PKR ${amount.toLocaleString()}`;
 </script>
 <template>
@@ -15,7 +25,22 @@ const money = (amount: number) => `PKR ${amount.toLocaleString()}`;
             <section class="mb-7 rounded-3xl bg-[#17324d] p-7 text-white sm:p-9"><p class="text-sm font-semibold text-[#a8dcd4]">Platform operations</p><h1 class="mt-2 text-3xl font-semibold">Developer dashboard</h1><p class="mt-2 text-white/70">Manage subscription pricing, verify school payments, and provision schools that contacted you directly.</p></section>
             <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><article v-for="(value, label) in { 'Schools': stats.schools, 'Active schools': stats.activeSchools, 'Payments to review': stats.pendingApplications, 'Plans': stats.plans }" :key="label" class="rounded-2xl border border-[#e2eaf0] bg-white p-5"><p class="text-sm text-[#708496]">{{ label }}</p><p class="mt-2 text-3xl font-semibold">{{ value }}</p></article></div>
             <div v-if="($page.props.flash as any)?.success" class="mt-6 rounded-xl bg-emerald-50 p-4 text-emerald-800">{{ ($page.props.flash as any).success }}</div>
+            <div v-if="($page.props.flash as any)?.warning" role="alert" class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{{ ($page.props.flash as any).warning }}</div>
             <div v-if="Object.keys($page.props.errors).length" role="alert" class="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{{ Object.values($page.props.errors).flat().join(' ') }}</div>
+
+            <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6">
+                <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-xl font-semibold">Subscription renewals <span class="text-[#168f82]">{{ renewals.length }}</span></h2><button class="rounded-lg border px-3 py-2 text-sm font-semibold" @click="router.reload({ only: ['renewals', 'emailDeliveries', 'invitations'] })">Refresh status</button></div>
+                <p class="mt-2 text-sm text-[#708496]">Verify the transfer before approving. Approval extends the existing school’s access and keeps any unused subscription time.</p>
+                <p v-if="!renewals.length" class="mt-4 rounded-xl bg-[#f5f8fb] p-4 text-sm text-[#708496]">No renewals are waiting for review.</p>
+                <article v-for="item in renewals" :key="item.id" class="mt-4 rounded-xl border p-4"><h3 class="font-semibold">{{ item.school.name }}</h3><p class="mt-1 text-sm">{{ item.plan.name }} · {{ money(item.amount_pkr) }} · {{ item.duration_months }} months</p><p class="mt-2 text-sm text-[#708496]">{{ item.payment_method.replaceAll('_', ' ') }} · Reference {{ item.transaction_reference }}</p><a :href="`/developer/renewals/${item.id}/receipt`" class="mt-2 inline-block text-sm font-semibold text-[#168f82] underline">View private payment proof</a><Form :action="`/developer/renewals/${item.id}/review`" method="post" v-slot="{ processing }" class="mt-4 flex flex-wrap gap-3"><input name="review_notes" maxlength="2000" placeholder="Review note (required for rejection)" aria-label="Renewal review note" class="min-w-56 flex-1 rounded-xl border px-3 py-2 text-sm"/><button name="decision" value="approve" :disabled="processing" class="rounded-xl bg-[#168f82] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Approve & extend access</button><button name="decision" value="reject" :disabled="processing" class="rounded-xl border border-red-200 px-4 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">Reject</button></Form></article>
+            </section>
+
+            <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6">
+                <h2 class="text-xl font-semibold">Email delivery</h2><p class="mt-2 text-sm leading-6 text-[#708496]">Recent 30 messages. Sent means accepted by the mail server. Failed messages are retried by the scheduler up to five attempts, or you can retry here.</p>
+                <p v-if="!emailDeliveries.length" class="mt-4 text-sm text-[#708496]">No delivery attempts recorded yet.</p>
+                <article v-for="item in emailDeliveries" :key="item.id" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm"><div class="min-w-0"><p class="break-words font-semibold">{{ item.subject }}</p><p class="mt-1 break-all text-[#708496]">{{ item.recipient }} · {{ item.attempts }} attempts</p><p v-if="item.last_error" class="mt-2 max-w-xl text-amber-800">{{ item.last_error }}</p><p v-if="item.next_attempt_at" class="mt-1 text-xs text-[#708496]">Next automatic attempt: {{ new Date(item.next_attempt_at).toLocaleString() }}</p></div><div class="flex items-center gap-3"><span class="rounded-full px-3 py-1 text-xs font-semibold" :class="item.status === 'sent' ? 'bg-emerald-50 text-emerald-800' : item.status === 'failed' ? 'bg-amber-50 text-amber-800' : 'bg-slate-100 text-slate-600'">{{ item.status }}</span><button v-if="['pending', 'failed'].includes(item.status)" :disabled="!!busy" class="rounded-xl border px-3 py-2 font-semibold text-[#168f82] disabled:opacity-50" @click="retry(`/developer/emails/${item.id}/retry`)">{{ busy === `/developer/emails/${item.id}/retry` ? 'Sending…' : 'Retry email' }}</button></div></article>
+            </section>
+            <section v-if="invitations.length" class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6"><h2 class="text-xl font-semibold">Unaccepted admin invitations</h2><p class="mt-2 text-sm text-[#708496]">Issue a fresh setup link if the old one expired. The previous link becomes invalid.</p><article v-for="item in invitations" :key="item.id" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4 text-sm"><div><p class="font-semibold">{{ item.school.name }} · {{ item.name }}</p><p class="mt-1 text-[#708496]">{{ item.email }} · Expires {{ new Date(item.expires_at).toLocaleDateString() }}</p></div><button :disabled="!!busy" class="rounded-xl border px-3 py-2 font-semibold text-[#168f82] disabled:opacity-50" @click="retry(`/developer/invitations/${item.id}/resend`)">Send fresh setup link</button></article></section>
 
             <section class="mt-8 rounded-2xl border border-[#e2eaf0] bg-white p-6">
                 <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-xl font-semibold">Subscription plans</h2><p class="mt-1 text-sm text-[#708496]">Only active plans appear on the public school application page.</p></div><a href="#new-plan" class="rounded-lg bg-[#17324d] px-4 py-2 text-sm font-semibold text-white">Add plan</a></div>

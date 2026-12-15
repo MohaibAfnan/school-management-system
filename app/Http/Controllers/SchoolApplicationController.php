@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Models\Plan;
 use App\Models\SchoolApplication;
 use App\Models\SchoolPayment;
+use App\Services\SchoolEmailDeliveryService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -52,31 +54,32 @@ class SchoolApplicationController extends Controller
             return back()->withErrors(['amount_pkr' => 'The amount must match the selected plan price.'])->withInput();
         }
 
-        $application = SchoolApplication::create([
-            ...collect($data)->except(['amount_pkr', 'transaction_reference', 'receipt'])->all(),
-            'country' => 'Pakistan',
-            'reference' => (string) Str::uuid(),
-            'status' => 'payment_submitted',
-        ]);
-
         $path = $request->file('receipt')->store('payment-receipts', 'local');
-        SchoolPayment::create([
-            'school_application_id' => $application->id,
-            'amount_pkr' => $data['amount_pkr'],
-            'transaction_reference' => $data['transaction_reference'] ?? null,
-            'receipt_path' => $path,
-            'status' => 'pending_review',
-        ]);
-
         try {
-            $dashboardUrl = route('developer.dashboard');
-            Mail::raw("A school submitted a subscription payment for manual review.\nApplication: {$application->reference}\nSchool: {$application->school_name}\nPlan: {$plan->name}\nAmount: PKR {$plan->price_pkr}\nReview: {$dashboardUrl}", function ($message) use ($application) {
-                $message->to(config('school.owner_email'))
-                    ->subject("Eduminio payment review: {$application->school_name}");
+            $application = DB::transaction(function () use ($data, $path) {
+                $application = SchoolApplication::create([
+                    ...collect($data)->except(['amount_pkr', 'transaction_reference', 'receipt'])->all(),
+                    'country' => 'Pakistan',
+                    'reference' => (string) Str::uuid(),
+                    'status' => 'payment_submitted',
+                ]);
+
+                SchoolPayment::create([
+                    'school_application_id' => $application->id,
+                    'amount_pkr' => $data['amount_pkr'],
+                    'transaction_reference' => $data['transaction_reference'] ?? null,
+                    'receipt_path' => $path,
+                    'status' => 'pending_review',
+                ]);
+
+                return $application;
             });
         } catch (\Throwable $exception) {
-            report($exception);
+            Storage::disk('local')->delete($path);
+            throw $exception;
         }
+
+        app(SchoolEmailDeliveryService::class)->applicationReceived($application);
 
         return redirect()->route('school-application.received', $application->reference);
     }

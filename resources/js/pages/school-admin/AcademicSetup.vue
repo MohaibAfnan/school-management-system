@@ -5,12 +5,13 @@ import { CalendarDays, ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Repea
 import SchoolAdminLayout from '@/components/SchoolAdminLayout.vue';
 
 type AcademicYear = { id: number; name: string; start_date: string; end_date: string; is_current: boolean };
-type Holiday = { id: number; academic_year_id: number | null; title: string; category: string; start_date: string; end_date: string; recurrence: 'once' | 'yearly'; notes: string | null };
+type HolidayCategory = { id: number; name: string; slug: string };
+type Holiday = { id: number; academic_year_id: number | null; holiday_category_id: number; title: string; category: string; category_name: string; start_date: string; end_date: string; recurrence: 'once' | 'yearly'; notes: string | null };
 type CalendarDay = { date: Date; key: string; inMonth: boolean; events: Holiday[] };
 
 const props = defineProps<{
     school: { id: number; name: string };
-    academicYears: AcademicYear[]; selectedAcademicYearId: number | null; holidays: Holiday[]; holidayCategories: string[];
+    academicYears: AcademicYear[]; selectedAcademicYearId: number | null; holidays: Holiday[]; holidayCategories: HolidayCategory[];
 }>();
 
 const success = ref('');
@@ -141,7 +142,7 @@ function categoryClass(category: string) {
     return colors[hash % colors.length];
 }
 function categoryLabel(category: string) {
-    return categoryOptions.value.find((option) => option.value === category)?.label ?? category;
+    return categoryOptions.value.find((option) => option.slug === category)?.label ?? category;
 }
 function holidayDates(holiday: Holiday) {
     const start = parseDate(holiday.start_date);
@@ -150,7 +151,8 @@ function holidayDates(holiday: Holiday) {
     return dateKey(start) === dateKey(end) ? format(start) : `${format(start)} – ${format(end)}`;
 }
 
-const holidayForm = useForm({ title: '', category: 'school', start_date: selectedDate.value, end_date: selectedDate.value, recurrence: 'once', academic_year_id: selectedAcademicYearId.value, notes: '' });
+const defaultCategoryId = () => String(props.holidayCategories.find((category) => category.slug === 'school')?.id ?? '');
+const holidayForm = useForm({ title: '', holiday_category_id: defaultCategoryId(), start_date: selectedDate.value, end_date: selectedDate.value, recurrence: 'once', academic_year_id: selectedAcademicYearId.value, notes: '' });
 const academicYearDefaults = nextAcademicYearDates();
 const academicYearForm = useForm({
     name: suggestedAcademicYearName(academicYearDefaults.start_date, academicYearDefaults.end_date),
@@ -159,12 +161,7 @@ const academicYearForm = useForm({
     is_current: props.academicYears.length === 0,
 });
 const categoryForm = useForm({ name: '' });
-const builtInCategories = [
-    { value: 'public', label: 'Public holiday' }, { value: 'religious', label: 'Religious holiday' },
-    { value: 'school', label: 'School holiday' }, { value: 'winter', label: 'Winter holidays' },
-    { value: 'summer', label: 'Summer holidays' }, { value: 'other', label: 'Other' },
-];
-const categoryOptions = computed(() => [...builtInCategories, ...props.holidayCategories.map((name) => ({ value: name, label: name }))]);
+const categoryOptions = computed(() => props.holidayCategories.map((category) => ({ value: String(category.id), label: category.name, slug: category.slug })));
 watch(() => [academicYearForm.start_date, academicYearForm.end_date], () => {
     if (!academicYearNameEdited.value) {
         academicYearForm.name = suggestedAcademicYearName(academicYearForm.start_date, academicYearForm.end_date);
@@ -208,7 +205,7 @@ function openHolidayForm(date = selectedDate.value, holiday?: Holiday) {
     holidayForm.clearErrors();
     if (holiday) {
         holidayForm.title = holiday.title;
-        holidayForm.category = holiday.category;
+        holidayForm.holiday_category_id = String(holiday.holiday_category_id);
         holidayForm.start_date = holiday.start_date.slice(0, 10);
         holidayForm.end_date = holiday.end_date.slice(0, 10);
         holidayForm.recurrence = holiday.recurrence;
@@ -217,7 +214,7 @@ function openHolidayForm(date = selectedDate.value, holiday?: Holiday) {
     } else {
         holidayForm.reset();
         holidayForm.title = '';
-        holidayForm.category = 'school';
+        holidayForm.holiday_category_id = defaultCategoryId();
         holidayForm.start_date = date;
         holidayForm.end_date = date;
         holidayForm.recurrence = 'once';
@@ -237,7 +234,8 @@ function addCustomCategory() {
     categoryForm.post('/admin/setup/holidays/categories', {
         preserveScroll: true,
         onSuccess: () => {
-            holidayForm.category = name;
+            const created = props.holidayCategories.find((category) => category.name.toLowerCase() === name.toLowerCase());
+            if (created) holidayForm.holiday_category_id = String(created.id);
             categoryForm.reset();
             showCategoryInput.value = false;
             success.value = 'Custom holiday category added.';
@@ -325,7 +323,7 @@ function deleteHoliday(holiday: Holiday) {
         </section></div>
 
         <div v-if="showHolidayModal" class="fixed inset-0 z-[80] flex items-end justify-center bg-[#10283c]/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="showHolidayModal = false"><section role="dialog" aria-modal="true" aria-labelledby="holiday-form-title" class="max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-xl sm:rounded-2xl sm:p-6"><div class="flex items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-[#168f82]">School calendar</p><h3 id="holiday-form-title" class="mt-1 text-xl font-semibold text-[#17324d]">{{ editingHolidayId ? 'Edit holiday' : 'Add holiday' }}</h3><p class="mt-1 text-sm text-[#708496]">Set a date or a date range, then choose whether it repeats yearly.</p></div><button type="button" aria-label="Close holiday form" class="rounded-lg p-2 text-[#708496] hover:bg-[#f1f5f7]" @click="showHolidayModal = false"><X class="size-5" /></button></div>
-                <form class="mt-5 space-y-4" @submit.prevent="saveHoliday"><label class="block text-sm font-medium text-[#365168]">Holiday name<input v-model="holidayForm.title" required maxlength="120" :class="field" placeholder="Winter break, Eid holiday, Independence Day"><small v-if="holidayForm.errors.title" :class="errorClass">{{ holidayForm.errors.title }}</small></label><div class="grid gap-3 sm:grid-cols-2"><div><label class="block text-sm font-medium text-[#365168]">Category<select v-model="holidayForm.category" required :class="field"><option v-for="category in categoryOptions" :key="category.value" :value="category.value">{{ category.label }}</option></select><small v-if="holidayForm.errors.category" :class="errorClass">{{ holidayForm.errors.category }}</small></label><button type="button" class="mt-2 text-xs font-semibold text-[#11796f] hover:underline" @click="showCategoryInput = !showCategoryInput">{{ showCategoryInput ? 'Cancel custom category' : '+ Add custom category' }}</button><div v-if="showCategoryInput" class="mt-2 rounded-xl border border-[#dce6ed] bg-[#f7fafb] p-3"><label class="block text-xs font-semibold text-[#536b7d]">Category name<input v-model="categoryForm.name" required maxlength="60" :class="field" placeholder="Sports day"><small v-if="categoryForm.errors.name" :class="errorClass">{{ categoryForm.errors.name }}</small></label><button type="button" :disabled="categoryForm.processing" class="mt-2 rounded-lg bg-[#17324d] px-3 py-2 text-xs font-semibold text-white disabled:opacity-60" @click="addCustomCategory">{{ categoryForm.processing ? 'Saving…' : 'Save category' }}</button></div></div><label class="text-sm font-medium text-[#365168]">Repeat<select v-model="holidayForm.recurrence" required :class="field"><option value="once">One time</option><option value="yearly">Every year</option></select><small v-if="holidayForm.errors.recurrence" :class="errorClass">{{ holidayForm.errors.recurrence }}</small></label><label class="text-sm font-medium text-[#365168]">Starts<input v-model="holidayForm.start_date" required type="date" :class="field"><small v-if="holidayForm.errors.start_date" :class="errorClass">{{ holidayForm.errors.start_date }}</small></label><label class="text-sm font-medium text-[#365168]">Ends<input v-model="holidayForm.end_date" required type="date" :min="holidayForm.start_date" :class="field"><small v-if="holidayForm.errors.end_date" :class="errorClass">{{ holidayForm.errors.end_date }}</small></label></div><p v-if="holidayForm.recurrence === 'yearly'" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]"><Repeat class="mr-1 inline size-3.5" />This event repeats using the same month and day every year and is shared across academic years.</p><p v-else-if="selectedYear" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]">This one-time holiday will be saved for <strong>{{ selectedYear.name }}</strong>.</p><label class="block text-sm font-medium text-[#365168]">Notes <span class="font-normal text-[#8293a0]">Optional</span><textarea v-model="holidayForm.notes" rows="2" maxlength="2000" :class="field" placeholder="School notice or details for staff"></textarea><small v-if="holidayForm.errors.notes" :class="errorClass">{{ holidayForm.errors.notes }}</small></label><div class="flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9]" @click="showHolidayModal = false">Cancel</button><button :disabled="holidayForm.processing" class="rounded-xl bg-[#168f82] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{{ holidayForm.processing ? 'Saving…' : editingHolidayId ? 'Save holiday' : 'Add holiday' }}</button></div></form>
+                <form class="mt-5 space-y-4" @submit.prevent="saveHoliday"><label class="block text-sm font-medium text-[#365168]">Holiday name<input v-model="holidayForm.title" required maxlength="120" :class="field" placeholder="Winter break, Eid holiday, Independence Day"><small v-if="holidayForm.errors.title" :class="errorClass">{{ holidayForm.errors.title }}</small></label><div class="grid gap-3 sm:grid-cols-2"><div><label class="block text-sm font-medium text-[#365168]">Category<select v-model="holidayForm.holiday_category_id" required :class="field"><option v-for="category in categoryOptions" :key="category.value" :value="category.value">{{ category.label }}</option></select><small v-if="holidayForm.errors.holiday_category_id" :class="errorClass">{{ holidayForm.errors.holiday_category_id }}</small></label><button type="button" class="mt-2 text-xs font-semibold text-[#11796f] hover:underline" @click="showCategoryInput = !showCategoryInput">{{ showCategoryInput ? 'Cancel custom category' : '+ Add custom category' }}</button><div v-if="showCategoryInput" class="mt-2 rounded-xl border border-[#dce6ed] bg-[#f7fafb] p-3"><label class="block text-xs font-semibold text-[#536b7d]">Category name<input v-model="categoryForm.name" required maxlength="60" :class="field" placeholder="Sports day"><small v-if="categoryForm.errors.name" :class="errorClass">{{ categoryForm.errors.name }}</small></label><button type="button" :disabled="categoryForm.processing" class="mt-2 rounded-lg bg-[#17324d] px-3 py-2 text-xs font-semibold text-white disabled:opacity-60" @click="addCustomCategory">{{ categoryForm.processing ? 'Saving…' : 'Save category' }}</button></div></div><label class="text-sm font-medium text-[#365168]">Repeat<select v-model="holidayForm.recurrence" required :class="field"><option value="once">One time</option><option value="yearly">Every year</option></select><small v-if="holidayForm.errors.recurrence" :class="errorClass">{{ holidayForm.errors.recurrence }}</small></label><label class="text-sm font-medium text-[#365168]">Starts<input v-model="holidayForm.start_date" required type="date" :class="field"><small v-if="holidayForm.errors.start_date" :class="errorClass">{{ holidayForm.errors.start_date }}</small></label><label class="text-sm font-medium text-[#365168]">Ends<input v-model="holidayForm.end_date" required type="date" :min="holidayForm.start_date" :class="field"><small v-if="holidayForm.errors.end_date" :class="errorClass">{{ holidayForm.errors.end_date }}</small></label></div><p v-if="holidayForm.recurrence === 'yearly'" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]"><Repeat class="mr-1 inline size-3.5" />This event repeats using the same month and day every year and is shared across academic years.</p><p v-else-if="selectedYear" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]">This one-time holiday will be saved for <strong>{{ selectedYear.name }}</strong>.</p><label class="block text-sm font-medium text-[#365168]">Notes <span class="font-normal text-[#8293a0]">Optional</span><textarea v-model="holidayForm.notes" rows="2" maxlength="2000" :class="field" placeholder="School notice or details for staff"></textarea><small v-if="holidayForm.errors.notes" :class="errorClass">{{ holidayForm.errors.notes }}</small></label><div class="flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9]" @click="showHolidayModal = false">Cancel</button><button :disabled="holidayForm.processing" class="rounded-xl bg-[#168f82] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{{ holidayForm.processing ? 'Saving…' : editingHolidayId ? 'Save holiday' : 'Add holiday' }}</button></div></form>
             </section></div>
     </SchoolAdminLayout>
 </template>

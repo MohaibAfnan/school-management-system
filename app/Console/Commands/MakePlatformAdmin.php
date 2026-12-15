@@ -20,7 +20,8 @@ class MakePlatformAdmin extends Command
             return self::FAILURE;
         }
 
-        $user->forceFill(['role' => 'platform_admin', 'school_id' => null, 'is_active' => true])->save();
+        $user->schoolMemberships()->delete();
+        $user->forceFill(['system_role' => 'platform_admin', 'school_id' => null, 'is_active' => true])->save();
         $this->info("{$user->email} is now a platform administrator. Sign in at /developer/login.");
 
         return self::SUCCESS;

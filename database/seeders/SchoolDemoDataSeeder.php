@@ -4,10 +4,12 @@ namespace Database\Seeders;
 
 use App\Models\AcademicYear;
 use App\Models\ClassTeacherAssignment;
+use App\Models\Guardian;
 use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\SchoolStaffProfile;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\Subject;
 use App\Models\TeachingAssignment;
 use App\Models\User;
@@ -22,7 +24,7 @@ class SchoolDemoDataSeeder extends Seeder
         $schoolId = env('DEMO_SCHOOL_ID');
         $school = $schoolId
             ? School::query()->findOrFail($schoolId)
-            : School::query()->whereHas('users', fn ($query) => $query->where('role', 'school_admin'))->first();
+            : School::query()->whereHas('users.schoolMemberships', fn ($query) => $query->where('role', 'school_admin')->where('is_active', true))->first();
 
         if (! $school) {
             throw new \RuntimeException('No school with a school admin was found. Set DEMO_SCHOOL_ID in .env and run this seeder again.');
@@ -94,17 +96,21 @@ class SchoolDemoDataSeeder extends Seeder
                 ['Daniyal', 'Kakar', 'Arts teacher', 'Arts'],
                 ['Sana', 'Bugti', 'Primary teacher', 'Primary'],
             ];
-            $teachers = collect($teacherDefinitions)->map(function (array $definition, int $index) use ($school) {
+            $teacherCategory = $school->staffCategories()->firstOrCreate(
+                ['slug' => 'teacher'],
+                ['name' => 'Teacher', 'is_teaching' => true],
+            );
+            $teachers = collect($teacherDefinitions)->map(function (array $definition, int $index) use ($school, $teacherCategory) {
                 [$first, $last, $designation, $department] = $definition;
                 return $school->staffProfiles()->firstOrCreate(
                     ['employee_number' => 'DEMO-T-'.str_pad((string) ($index + 1), 3, '0', STR_PAD_LEFT)],
                     [
                         'first_name' => $first,
                         'last_name' => $last,
-                        'email' => 'teacher'.($index + 1).'@demo.eduminio.test',
+                        'contact_email' => 'teacher'.($index + 1).'@demo.eduminio.test',
                         'phone' => '+92-300-555-'.str_pad((string) ($index + 1), 4, '0', STR_PAD_LEFT),
                         'gender' => $index % 2 === 0 ? 'female' : 'male',
-                        'staff_type' => 'teacher',
+                        'staff_category_id' => $teacherCategory->id,
                         'designation' => $designation,
                         'department' => $department,
                         'hire_date' => '2024-08-01',
@@ -160,10 +166,11 @@ class SchoolDemoDataSeeder extends Seeder
                     for ($studentInSection = 0; $studentInSection < 2; $studentInSection++) {
                         [$firstName, $lastName] = $studentNames[($classIndex * 2 + $sectionIndex + $studentInSection) % count($studentNames)];
                         $rollNumber = str_pad((string) $sequence++, 2, '0', STR_PAD_LEFT).$prefix;
-                        $guardian = $lastName.' Family';
-                        $student = Student::query()->firstOrCreate(
-                            ['admission_number' => $rollNumber],
-                            [
+                        $placement = StudentEnrollment::query()->where('school_id', $school->id)
+                            ->where('academic_year_id', $year->id)->where('roll_number', $rollNumber)->first();
+                        if ($placement) continue;
+
+                        $student = Student::query()->create([
                                 'school_id' => $school->id,
                                 'first_name' => $firstName,
                                 'last_name' => $lastName,
@@ -171,19 +178,28 @@ class SchoolDemoDataSeeder extends Seeder
                                 'gender' => ($studentInSection + $classIndex) % 2 === 0 ? 'female' : 'male',
                                 'admission_date' => $year->start_date,
                                 'admission_type' => 'new',
-                                'school_class_id' => $class->id,
-                                'school_class_section_id' => $section->id,
-                                'academic_year_id' => $year->id,
-                                'guardian_name' => 'Demo '.$guardian,
-                                'guardian_relationship' => 'Parent',
-                                'guardian_phone' => '+92-300-555-'.str_pad((string) $sequence, 4, '0', STR_PAD_LEFT),
-                                'guardian_email' => null,
-                                'address' => 'Sample address for demo data',
-                                'city' => $school->city,
-                                'district' => $school->city,
+                                'identification_number' => 'DEMO-'.$rollNumber,
                                 'nationality' => 'Pakistani',
                                 'status' => 'active',
-                            ],
+                            ]);
+                        StudentEnrollment::query()->create([
+                            'school_id' => $school->id,
+                            'student_id' => $student->id,
+                            'academic_year_id' => $year->id,
+                            'school_class_section_id' => $section->id,
+                            'roll_number' => $rollNumber,
+                            'status' => 'active',
+                        ]);
+
+                        $familyPhone = '+92-300-555-'.str_pad((string) (array_search($lastName, ['Khan', 'Baloch', 'Ahmed', 'Shah', 'Mengal', 'Bugti', 'Kakar', 'Raza'], true) + 1), 4, '0', STR_PAD_LEFT);
+                        $guardian = Guardian::query()->firstOrCreate(
+                            ['school_id' => $school->id, 'phone' => $familyPhone],
+                            ['name' => 'Demo '.$lastName.' Family'],
+                        );
+                        DB::table('student_guardians')->updateOrInsert(
+                            ['school_id' => $school->id, 'student_id' => $student->id, 'guardian_id' => $guardian->id],
+                            ['relationship' => 'Parent', 'is_primary' => true, 'is_emergency_contact' => false, 'can_pick_up' => true,
+                                'receives_notifications' => true, 'created_at' => now(), 'updated_at' => now()],
                         );
                     }
                 }

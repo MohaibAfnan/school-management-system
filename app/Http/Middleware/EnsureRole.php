@@ -14,14 +14,16 @@ class EnsureRole
 
         abort_unless($user && $user->is_active && $user->hasRole(...$roles), 403);
 
-        if ($user->school_id && $user->role !== 'platform_admin') {
+        if ($user->school_id && $user->role !== 'platform_admin' && ! $request->routeIs('subscription.*')) {
             $hasSubscription = $user->school?->subscriptions()
                 ->where('status', 'active')
                 ->where('starts_at', '<=', now())
                 ->where('ends_at', '>', now())
                 ->exists();
 
-            abort_unless($hasSubscription, 403, 'This school does not have an active subscription.');
+            if (! $hasSubscription) {
+                return redirect()->route('subscription.show');
+            }
         }
 
         return $next($request);

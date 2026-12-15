@@ -7,7 +7,9 @@ use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\SchoolClassSection;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
 use App\Models\StudentMovement;
+use App\Support\StudentRollNumber;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -36,9 +38,10 @@ class PromotionTransferController extends Controller
             ->with(['sections' => fn ($query) => $query->where('is_active', true)->orderBy('name')])
             ->orderBy('sort_order')->orderBy('name')->get(['id', 'school_id', 'name', 'code', 'sort_order']);
         $enrollmentCounts = $fromYear || $toYear
-            ? $school->students()->where('status', 'active')
+            ? StudentEnrollment::query()->where('school_id', $school->id)->where('status', 'active')
                 ->whereIn('academic_year_id', collect([$fromYear?->id, $toYear?->id])->filter()->unique())
                 ->whereNotNull('school_class_section_id')
+                ->whereHas('student', fn ($query) => $query->where('status', 'active'))
                 ->selectRaw('academic_year_id, school_class_section_id, COUNT(*) AS student_count')
                 ->groupBy('academic_year_id', 'school_class_section_id')->get()
                 ->keyBy(fn ($row) => $row->academic_year_id.':'.$row->school_class_section_id)
@@ -54,47 +57,52 @@ class PromotionTransferController extends Controller
             : '';
 
         $studentQuery = $school->students()->where('status', 'active')
-            ->when($fromYear, fn ($query) => $query->where('academic_year_id', $fromYear->id))
-            ->when($classId, fn ($query) => $query->where('school_class_id', $classId))
-            ->when($sectionId, fn ($query) => $query->where('school_class_section_id', $sectionId))
+            ->when($fromYear, fn ($query) => $query->whereHas('enrollments', fn ($enrollments) => $enrollments
+                ->where('academic_year_id', $fromYear->id)->where('status', 'active')
+                ->when($classId, fn ($rows) => $rows->whereHas('section', fn ($sections) => $sections->where('school_class_id', $classId)))
+                ->when($sectionId, fn ($rows) => $rows->where('school_class_section_id', $sectionId))))
             ->when($search !== '', function ($query) use ($search): void {
                 $query->where(fn ($nested) => $nested
                     ->where('first_name', 'like', '%'.$search.'%')
                     ->orWhere('middle_name', 'like', '%'.$search.'%')
                     ->orWhere('last_name', 'like', '%'.$search.'%')
-                    ->orWhere('admission_number', 'like', '%'.$search.'%')
-                    ->orWhere('guardian_name', 'like', '%'.$search.'%'));
+                    ->orWhereHas('enrollments', fn ($enrollments) => $enrollments->where('roll_number', 'like', '%'.$search.'%'))
+                    ->orWhereHas('guardians', fn ($guardians) => $guardians->where('guardians.name', 'like', '%'.$search.'%')));
             });
 
-        $activeCount = $school->students()->where('status', 'active')
-            ->when($fromYear, fn ($query) => $query->where('academic_year_id', $fromYear->id))->count();
+        $activeCount = $fromYear
+            ? StudentEnrollment::query()->where('school_id', $school->id)->where('academic_year_id', $fromYear->id)
+                ->where('status', 'active')->whereHas('student', fn ($query) => $query->where('status', 'active'))->count()
+            : $school->students()->where('status', 'active')->count();
         $students = $studentQuery->with([
-            'schoolClass:id,name,code,sort_order',
-            'section:id,school_class_id,name',
-            'academicYear:id,name',
-        ])->orderBy('school_class_id')->orderBy('school_class_section_id')->orderBy('first_name')->orderBy('last_name')
+            'enrollments' => fn ($query) => $query->when($fromYear, fn ($rows) => $rows->where('academic_year_id', $fromYear->id))
+                ->with(['section.schoolClass:id,name,code,sort_order', 'academicYear:id,name']),
+        ])->orderBy('first_name')->orderBy('last_name')
             ->paginate(25)->withQueryString();
         $orderedClasses = $classes->values();
         $students->through(function (Student $student) use ($orderedClasses): array {
-            $currentIndex = $orderedClasses->search(fn (SchoolClass $class) => $class->id === $student->school_class_id);
+            $placement = $student->enrollments->first();
+            $section = $placement?->section;
+            $schoolClass = $section?->schoolClass;
+            $currentIndex = $orderedClasses->search(fn (SchoolClass $class) => $class->id === $schoolClass?->id);
             $nextClass = $currentIndex === false ? null : $orderedClasses->get($currentIndex + 1);
             $suggestedSection = $nextClass
-                ? ($nextClass->sections->firstWhere('name', $student->section?->name) ?? $nextClass->sections->first())
+                ? ($nextClass->sections->firstWhere('name', $section?->name) ?? $nextClass->sections->first())
                 : null;
 
             return [
                 'id' => $student->id,
-                'admission_number' => $student->admission_number,
+                'admission_number' => $placement?->roll_number,
                 'name' => trim($student->first_name.' '.($student->middle_name ?? '').' '.$student->last_name),
                 'gender' => $student->gender,
                 'photo_url' => $student->photo_path ? route('admin.students.photo', $student->id) : null,
-                'class_id' => $student->school_class_id,
-                'class_name' => $student->schoolClass?->name,
-                'section_id' => $student->school_class_section_id,
-                'section_name' => $student->section?->name,
-                'academic_year_id' => $student->academic_year_id,
-                'academic_year_name' => $student->academicYear?->name,
-                'suggested_action' => $student->school_class_id ? ($nextClass ? 'promote' : 'graduate') : null,
+                'class_id' => $schoolClass?->id,
+                'class_name' => $schoolClass?->name,
+                'section_id' => $section?->id,
+                'section_name' => $section?->name,
+                'academic_year_id' => $placement?->academic_year_id,
+                'academic_year_name' => $placement?->academicYear?->name,
+                'suggested_action' => $schoolClass ? ($nextClass ? 'promote' : 'graduate') : null,
                 'suggested_class_id' => $nextClass?->id,
                 'suggested_class_name' => $nextClass?->name,
                 'suggested_section_id' => $suggestedSection?->id,
@@ -107,14 +115,17 @@ class PromotionTransferController extends Controller
             ->when($search !== '', function ($query) use ($search): void {
                 $query->where(function ($nested) use ($search): void {
                     $nested->where('destination_school', 'like', '%'.$search.'%')
+                        ->orWhere('from_roll_number', 'like', '%'.$search.'%')
+                        ->orWhere('to_roll_number', 'like', '%'.$search.'%')
                         ->orWhereHas('student', fn ($student) => $student
                             ->where('first_name', 'like', '%'.$search.'%')
                             ->orWhere('last_name', 'like', '%'.$search.'%')
-                            ->orWhere('admission_number', 'like', '%'.$search.'%'));
+                            ->orWhereHas('enrollments', fn ($enrollments) => $enrollments->where('roll_number', 'like', '%'.$search.'%')));
                 });
             })
             ->with([
-                'student:id,admission_number,first_name,middle_name,last_name,photo_path',
+                'student:id,first_name,middle_name,last_name,photo_path',
+                'student.currentEnrollment',
                 'fromAcademicYear:id,name', 'toAcademicYear:id,name',
                 'fromClass:id,name', 'fromSection:id,name', 'toClass:id,name', 'toSection:id,name',
                 'performedBy:id,name',
@@ -126,6 +137,8 @@ class PromotionTransferController extends Controller
             'student_id' => $movement->student_id,
             'student_name' => $movement->student ? trim($movement->student->first_name.' '.($movement->student->middle_name ?? '').' '.$movement->student->last_name) : 'Archived student',
             'admission_number' => $movement->student?->admission_number,
+            'from_roll_number' => $movement->from_roll_number,
+            'to_roll_number' => $movement->to_roll_number,
             'photo_url' => $movement->student?->photo_path ? route('admin.students.photo', $movement->student_id) : null,
             'from_year' => $movement->from_academic_year_name ?? $movement->fromAcademicYear?->name,
             'to_year' => $movement->to_academic_year_name ?? $movement->toAcademicYear?->name,
@@ -192,9 +205,12 @@ class PromotionTransferController extends Controller
         $studentInputs = collect($data['students'])->keyBy('student_id');
 
         DB::transaction(function () use ($school, $data, $fromYear, $toYear, $classes, $studentInputs, $request): void {
+            School::query()->whereKey($school->id)->lockForUpdate()->firstOrFail();
             $students = $school->students()->whereIn('id', $studentInputs->keys())
-                ->where('status', 'active')->where('academic_year_id', $fromYear->id)
-                ->with(['schoolClass:id,name,code,sort_order', 'section:id,school_class_id,name', 'user'])
+                ->where('status', 'active')
+                ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $fromYear->id)->where('status', 'active'))
+                ->with(['enrollments' => fn ($query) => $query->where('academic_year_id', $fromYear->id)
+                    ->with(['section.schoolClass:id,name,code,sort_order', 'academicYear:id,name']), 'user'])
                 ->lockForUpdate()->get()->keyBy('id');
             if ($students->count() !== $studentInputs->count()) {
                 throw ValidationException::withMessages(['students' => 'Some selected students are no longer active in the chosen academic year. Refresh the list and try again.']);
@@ -205,10 +221,13 @@ class PromotionTransferController extends Controller
             foreach ($studentInputs as $studentId => $input) {
                 /** @var Student $student */
                 $student = $students->get((int) $studentId);
-                $sourceIndex = $classes->search(fn (SchoolClass $class) => $class->id === $student->school_class_id);
-                $sourceClass = $sourceIndex === false ? null : $classes->get($sourceIndex);
+                /** @var StudentEnrollment|null $sourceEnrollment */
+                $sourceEnrollment = $student->enrollments->first();
+                $sourceSection = $sourceEnrollment?->section;
+                $sourceClass = $sourceSection?->schoolClass;
+                $sourceIndex = $classes->search(fn (SchoolClass $class) => $class->id === $sourceClass?->id);
                 $targetClass = match ($input['action']) {
-                    'repeat' => $sourceClass,
+                    'repeat' => $sourceIndex === false ? null : $classes->get($sourceIndex),
                     'promote' => $sourceIndex === false ? null : $classes->get($sourceIndex + 1),
                     default => null,
                 };
@@ -222,7 +241,7 @@ class PromotionTransferController extends Controller
                     $requestedSectionId = $input['to_section_id'] ?? null;
                     $targetSection = $requestedSectionId
                         ? $targetClass->sections->firstWhere('id', (int) $requestedSectionId)
-                        : ($targetClass->sections->firstWhere('name', $student->section?->name) ?? $targetClass->sections->first());
+                        : ($targetClass->sections->firstWhere('name', $sourceSection?->name) ?? $targetClass->sections->first());
                     if (! $targetSection) {
                         throw ValidationException::withMessages(['students' => "{$targetClass->name} has no active section. Add a section before moving students into it."]);
                     }
@@ -256,9 +275,10 @@ class PromotionTransferController extends Controller
 
                 foreach ($plannedBySection as $sectionId => $incomingCount) {
                     $section = $lockedSections->get($sectionId);
-                    $enrolled = $school->students()->where('status', 'active')
-                        ->where('academic_year_id', $toYear->id)
-                        ->where('school_class_section_id', $sectionId)->lockForUpdate()->count();
+                    $enrolled = StudentEnrollment::query()->where('school_id', $school->id)
+                        ->where('academic_year_id', $toYear->id)->where('school_class_section_id', $sectionId)
+                        ->where('status', 'active')->whereHas('student', fn ($query) => $query->where('status', 'active'))
+                        ->lockForUpdate()->count();
                     if ($section->capacity !== null && $enrolled + $incomingCount > $section->capacity) {
                         $className = $classes->firstWhere('id', $section->school_class_id)?->name ?? 'the destination class';
                         throw ValidationException::withMessages(['students' => "Section {$section->name} in {$className} has room for ".max(0, $section->capacity - $enrolled)." more student(s), but this rollover would add {$incomingCount}. Choose another section or adjust its capacity."]);
@@ -274,6 +294,33 @@ class PromotionTransferController extends Controller
                 $targetClass = $transition['target_class'];
                 /** @var SchoolClassSection|null $targetSection */
                 $targetSection = $transition['target_section'];
+                /** @var StudentEnrollment|null $sourceEnrollment */
+                $sourceEnrollment = $student->enrollments->first();
+                $sourceSection = $sourceEnrollment?->section;
+                $sourceClass = $sourceSection?->schoolClass;
+                $fromRollNumber = $sourceEnrollment?->roll_number;
+                $toRollNumber = $fromRollNumber;
+                if ($targetClass && $targetSection) {
+                    $existingPlacement = StudentEnrollment::query()->where('school_id', $school->id)
+                        ->where('student_id', $student->id)->where('academic_year_id', $toYear->id)
+                        ->with('section:id,school_class_id')->first();
+                    $sameClassPlacement = $existingPlacement?->section?->school_class_id === $targetClass->id;
+                    $toRollNumber = ($sameClassPlacement ? $existingPlacement?->roll_number : null)
+                        ?? StudentRollNumber::nextFor($school, $targetClass, $toYear);
+                    StudentEnrollment::query()->updateOrCreate(
+                        ['school_id' => $school->id, 'student_id' => $student->id, 'academic_year_id' => $toYear->id],
+                        [
+                            'school_class_section_id' => $targetSection->id,
+                            'roll_number' => $toRollNumber,
+                            'status' => 'active',
+                        ],
+                    );
+                    StudentEnrollment::query()->where('school_id', $school->id)->where('student_id', $student->id)
+                        ->where('academic_year_id', $fromYear->id)->where('status', 'active')->update(['status' => 'completed']);
+                } else {
+                    StudentEnrollment::query()->where('school_id', $school->id)->where('student_id', $student->id)
+                        ->where('academic_year_id', $fromYear->id)->where('status', 'active')->update(['status' => 'graduated']);
+                }
                 $movementType = match ($input['action']) {
                     'promote' => 'promotion',
                     'repeat' => 'repeat',
@@ -282,16 +329,18 @@ class PromotionTransferController extends Controller
                 StudentMovement::create([
                     'school_id' => $school->id,
                     'student_id' => $student->id,
+                    'from_roll_number' => $fromRollNumber,
+                    'to_roll_number' => $toRollNumber,
                     'movement_type' => $movementType,
                     'effective_date' => $data['effective_date'],
-                    'from_academic_year_id' => $student->academic_year_id,
+                    'from_academic_year_id' => $sourceEnrollment?->academic_year_id,
                     'to_academic_year_id' => $toYear->id,
-                    'from_academic_year_name' => $student->academicYear?->name ?? $fromYear->name,
+                    'from_academic_year_name' => $sourceEnrollment?->academicYear?->name ?? $fromYear->name,
                     'to_academic_year_name' => $toYear->name,
-                    'from_school_class_id' => $student->school_class_id,
-                    'from_school_class_section_id' => $student->school_class_section_id,
-                    'from_class_name' => $student->schoolClass?->name,
-                    'from_section_name' => $student->section?->name,
+                    'from_school_class_id' => $sourceClass?->id,
+                    'from_school_class_section_id' => $sourceSection?->id,
+                    'from_class_name' => $sourceClass?->name,
+                    'from_section_name' => $sourceSection?->name,
                     'to_school_class_id' => $targetClass?->id,
                     'to_school_class_section_id' => $targetSection?->id,
                     'to_class_name' => $targetClass?->name,
@@ -300,19 +349,14 @@ class PromotionTransferController extends Controller
                     'performed_by' => $request->user()->id,
                 ]);
 
-                $student->update([
-                    'academic_year_id' => $toYear->id,
-                    'school_class_id' => $targetClass?->id,
-                    'school_class_section_id' => $targetSection?->id,
-                    'status' => $input['action'] === 'graduate' ? 'inactive' : 'active',
-                ]);
+                $student->update(['status' => $input['action'] === 'graduate' ? 'inactive' : 'active']);
                 if ($input['action'] === 'graduate') $student->user?->update(['is_active' => false]);
             }
         });
 
         return redirect()->route('admin.transfers.index', [
             'tab' => 'promotion', 'from_year' => $toYear->id,
-        ])->with('success', count($data['students']).' student placement'.(count($data['students']) === 1 ? '' : 's').' updated. Original roll numbers and portal IDs were preserved.');
+        ])->with('success', count($data['students']).' student placement'.(count($data['students']) === 1 ? '' : 's').' updated. New-year roll numbers were recorded; stable portal login IDs were preserved.');
     }
 
     public function transferWithinSchool(Request $request): RedirectResponse
@@ -333,9 +377,12 @@ class PromotionTransferController extends Controller
         }
 
         DB::transaction(function () use ($school, $data, $targetClass, $request): void {
+            School::query()->whereKey($school->id)->lockForUpdate()->firstOrFail();
             $students = $school->students()->whereIn('id', $data['student_ids'])
-                ->where('status', 'active')->where('academic_year_id', $data['academic_year_id'])
-                ->with(['user', 'schoolClass:id,name', 'section:id,school_class_id,name', 'academicYear:id,name'])->lockForUpdate()->get();
+                ->where('status', 'active')
+                ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $data['academic_year_id'])->where('status', 'active'))
+                ->with(['user', 'enrollments' => fn ($query) => $query->where('academic_year_id', $data['academic_year_id'])
+                    ->with(['section.schoolClass:id,name', 'academicYear:id,name'])])->lockForUpdate()->get();
             if ($students->count() !== count($data['student_ids'])) {
                 throw ValidationException::withMessages(['student_ids' => 'Some selected students are no longer active in this academic year. Refresh and try again.']);
             }
@@ -347,42 +394,64 @@ class PromotionTransferController extends Controller
             }
 
             foreach ($students as $student) {
-                if ($student->school_class_id === $targetClass->id && $student->school_class_section_id === (int) $data['to_school_class_section_id']) {
+                $placement = $student->enrollments->first();
+                $sourceSection = $placement?->section;
+                $sourceClass = $sourceSection?->schoolClass;
+                if ($sourceClass?->id === $targetClass->id && $sourceSection?->id === (int) $data['to_school_class_section_id']) {
                     throw ValidationException::withMessages(['to_school_class_section_id' => "{$student->first_name} {$student->last_name} is already in this section."]);
                 }
             }
 
-            $enrolled = $school->students()->where('status', 'active')
+            $enrolled = StudentEnrollment::query()->where('school_id', $school->id)
                 ->where('academic_year_id', $data['academic_year_id'])
-                ->where('school_class_section_id', $targetSection->id)->lockForUpdate()->count();
+                ->where('school_class_section_id', $targetSection->id)->where('status', 'active')
+                ->whereHas('student', fn ($query) => $query->where('status', 'active'))
+                ->lockForUpdate()->count();
             if ($targetSection->capacity !== null && $enrolled + $students->count() > $targetSection->capacity) {
                 throw ValidationException::withMessages(['to_school_class_section_id' => "Section {$targetSection->name} has room for ".max(0, $targetSection->capacity - $enrolled)." more student(s), but you selected {$students->count()}. Choose another section or adjust its capacity."]);
             }
 
             foreach ($students as $student) {
+                $placement = $student->enrollments->first();
+                $sourceSection = $placement?->section;
+                $sourceClass = $sourceSection?->schoolClass;
+                $fromRollNumber = $placement?->roll_number;
+                $targetPlacement = StudentEnrollment::query()->where('school_id', $school->id)->where('student_id', $student->id)
+                    ->where('academic_year_id', $data['academic_year_id'])->first();
+                $classChanged = $sourceClass?->id !== $targetClass->id;
+                $toRollNumber = $targetPlacement?->roll_number;
+                if (! $toRollNumber || $classChanged) {
+                    $year = $school->academicYears()->findOrFail($data['academic_year_id']);
+                    $toRollNumber = StudentRollNumber::nextFor($school, $targetClass, $year);
+                }
                 StudentMovement::create([
                     'school_id' => $school->id, 'student_id' => $student->id,
+                    'from_roll_number' => $fromRollNumber, 'to_roll_number' => $toRollNumber,
                     'movement_type' => 'internal_transfer', 'effective_date' => $data['effective_date'],
-                    'from_academic_year_id' => $student->academic_year_id, 'to_academic_year_id' => $student->academic_year_id,
-                    'from_academic_year_name' => $student->academicYear?->name,
-                    'to_academic_year_name' => $student->academicYear?->name,
-                    'from_school_class_id' => $student->school_class_id, 'from_school_class_section_id' => $student->school_class_section_id,
-                    'from_class_name' => $student->schoolClass?->name,
-                    'from_section_name' => $student->section?->name,
+                    'from_academic_year_id' => $placement?->academic_year_id, 'to_academic_year_id' => $placement?->academic_year_id,
+                    'from_academic_year_name' => $placement?->academicYear?->name,
+                    'to_academic_year_name' => $placement?->academicYear?->name,
+                    'from_school_class_id' => $sourceClass?->id, 'from_school_class_section_id' => $sourceSection?->id,
+                    'from_class_name' => $sourceClass?->name,
+                    'from_section_name' => $sourceSection?->name,
                     'to_school_class_id' => $targetClass->id, 'to_school_class_section_id' => (int) $data['to_school_class_section_id'],
                     'to_class_name' => $targetClass->name,
                     'to_section_name' => $targetSection->name,
                     'reason' => $data['reason'] ?? null, 'performed_by' => $request->user()->id,
                 ]);
-                $student->update([
-                    'school_class_id' => $targetClass->id,
-                    'school_class_section_id' => (int) $data['to_school_class_section_id'],
-                ]);
+                StudentEnrollment::query()->updateOrCreate(
+                    ['school_id' => $school->id, 'student_id' => $student->id, 'academic_year_id' => $data['academic_year_id']],
+                    [
+                        'school_class_section_id' => $targetSection->id,
+                        'roll_number' => $toRollNumber,
+                        'status' => 'active',
+                    ],
+                );
             }
         });
 
         return redirect()->route('admin.transfers.index', ['tab' => 'transfer', 'from_year' => $data['academic_year_id']])
-            ->with('success', count($data['student_ids']).' student'.(count($data['student_ids']) === 1 ? '' : 's').' moved. Their roll numbers and portal IDs were preserved.');
+            ->with('success', count($data['student_ids']).' student'.(count($data['student_ids']) === 1 ? '' : 's').' moved. Roll numbers were updated where needed; portal login IDs remain unchanged.');
     }
 
     public function transferOut(Request $request): RedirectResponse
@@ -398,27 +467,36 @@ class PromotionTransferController extends Controller
         ]);
 
         DB::transaction(function () use ($school, $data, $request): void {
+            School::query()->whereKey($school->id)->lockForUpdate()->firstOrFail();
             $students = $school->students()->whereIn('id', $data['student_ids'])
-                ->where('status', 'active')->where('academic_year_id', $data['academic_year_id'])
-                ->with(['user', 'schoolClass:id,name', 'section:id,school_class_id,name', 'academicYear:id,name'])->lockForUpdate()->get();
+                ->where('status', 'active')
+                ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $data['academic_year_id'])->where('status', 'active'))
+                ->with(['user', 'enrollments' => fn ($query) => $query->where('academic_year_id', $data['academic_year_id'])
+                    ->with(['section.schoolClass:id,name', 'academicYear:id,name'])])->lockForUpdate()->get();
             if ($students->count() !== count($data['student_ids'])) {
                 throw ValidationException::withMessages(['student_ids' => 'Some selected students are no longer active in this academic year. Refresh and try again.']);
             }
 
             foreach ($students as $student) {
+                $placement = $student->enrollments->first();
+                $section = $placement?->section;
+                $schoolClass = $section?->schoolClass;
                 StudentMovement::create([
                     'school_id' => $school->id, 'student_id' => $student->id,
+                    'from_roll_number' => $placement?->roll_number,
                     'movement_type' => 'transfer_out', 'effective_date' => $data['effective_date'],
-                    'from_academic_year_id' => $student->academic_year_id,
-                    'from_academic_year_name' => $student->academicYear?->name,
-                    'from_school_class_id' => $student->school_class_id,
-                    'from_school_class_section_id' => $student->school_class_section_id,
-                    'from_class_name' => $student->schoolClass?->name,
-                    'from_section_name' => $student->section?->name,
+                    'from_academic_year_id' => $placement?->academic_year_id,
+                    'from_academic_year_name' => $placement?->academicYear?->name,
+                    'from_school_class_id' => $schoolClass?->id,
+                    'from_school_class_section_id' => $section?->id,
+                    'from_class_name' => $schoolClass?->name,
+                    'from_section_name' => $section?->name,
                     'destination_school' => $data['destination_school'] ?? null,
                     'reason' => $data['reason'], 'performed_by' => $request->user()->id,
                 ]);
                 $student->update(['status' => 'inactive']);
+                StudentEnrollment::query()->where('school_id', $school->id)->where('student_id', $student->id)
+                    ->where('academic_year_id', $placement?->academic_year_id)->where('status', 'active')->update(['status' => 'transferred_out']);
                 $student->user?->update(['is_active' => false]);
             }
         });

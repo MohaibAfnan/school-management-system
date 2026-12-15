@@ -10,6 +10,30 @@ class School extends Model
 {
     use HasFactory;
 
+    protected static function booted(): void
+    {
+        static::created(function (School $school): void {
+            foreach ([
+                ['name' => 'Teacher', 'slug' => 'teacher', 'is_teaching' => true],
+                ['name' => 'Office staff', 'slug' => 'office', 'is_teaching' => false],
+                ['name' => 'Support staff', 'slug' => 'support', 'is_teaching' => false],
+            ] as $category) {
+                $school->staffCategories()->firstOrCreate(['slug' => $category['slug']], $category);
+            }
+
+            foreach ([
+                ['name' => 'Public holiday', 'slug' => 'public'],
+                ['name' => 'Religious holiday', 'slug' => 'religious'],
+                ['name' => 'School holiday', 'slug' => 'school'],
+                ['name' => 'Winter break', 'slug' => 'winter'],
+                ['name' => 'Summer break', 'slug' => 'summer'],
+                ['name' => 'Other', 'slug' => 'other'],
+            ] as $category) {
+                $school->holidayCategories()->firstOrCreate(['slug' => $category['slug']], ['name' => $category['name']]);
+            }
+        });
+    }
+
     protected $fillable = [
         'name', 'slug', 'email', 'phone', 'address', 'city', 'province', 'education_zone', 'country', 'status',
     ];
@@ -24,6 +48,16 @@ class School extends Model
         return $this->hasMany(User::class);
     }
 
+    public function memberships(): HasMany
+    {
+        return $this->hasMany(SchoolMembership::class);
+    }
+
+    public function guardians(): HasMany
+    {
+        return $this->hasMany(Guardian::class);
+    }
+
     public function students(): HasMany
     {
         return $this->hasMany(Student::class);
@@ -32,6 +66,11 @@ class School extends Model
     public function staffProfiles(): HasMany
     {
         return $this->hasMany(SchoolStaffProfile::class);
+    }
+
+    public function staffCategories(): HasMany
+    {
+        return $this->hasMany(SchoolStaffCategory::class);
     }
 
     public function subscriptions(): HasMany

@@ -6,12 +6,15 @@ use App\Models\Plan;
 use App\Models\School;
 use App\Models\SchoolAdminInvitation;
 use App\Models\SchoolApplication;
+use App\Models\SchoolEmailDelivery;
 use App\Models\SchoolPayment;
+use App\Models\SchoolRenewalRequest;
 use App\Models\SchoolSubscription;
+use App\Services\SchoolEmailDeliveryService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
@@ -31,6 +34,9 @@ class DeveloperController extends Controller
             'applications' => SchoolApplication::with(['plan:id,name,price_pkr', 'payments:id,school_application_id,amount_pkr,transaction_reference,status'])
                 ->whereIn('status', ['payment_submitted', 'awaiting_payment'])->latest()->get(),
             'plans' => Plan::orderBy('price_pkr')->get(),
+            'emailDeliveries' => SchoolEmailDelivery::latest()->limit(30)->get(['id', 'kind', 'recipient', 'subject', 'status', 'attempts', 'last_error', 'sent_at', 'next_attempt_at']),
+            'invitations' => SchoolAdminInvitation::whereNull('accepted_at')->with('school:id,name')->latest()->limit(30)->get(['id', 'school_id', 'name', 'email', 'expires_at']),
+            'renewals' => SchoolRenewalRequest::where('status', 'pending_review')->with(['school:id,name', 'plan:id,name'])->oldest()->get(),
         ]);
     }
 
@@ -81,8 +87,8 @@ class DeveloperController extends Controller
                 $this->provisionSchool($application, $token);
             }
         });
-        if ($data['decision'] === 'approve') {
-            $this->sendInvitation($application->administrator_email, $application->school_name, $token);
+        if ($data['decision'] === 'approve' && ! $this->sendInvitation($application->administrator_email, $application->school_name, $token)) {
+            return back()->with('warning', 'School activated, but the invitation email failed. Retry it from Email delivery below.');
         }
 
         return back()->with('success', $data['decision'] === 'approve' ? 'Payment approved; school workspace and admin invitation created.' : 'Application rejected with review notes.');
@@ -100,20 +106,22 @@ class DeveloperController extends Controller
         $plan = Plan::whereKey($data['plan_id'])->where('is_active', true)->firstOrFail();
         $application = new SchoolApplication([...$data, 'reference' => (string) Str::uuid(), 'payment_method' => 'contact_sales', 'status' => 'approved', 'country' => 'Pakistan', 'reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
         $token = Str::random(64);
-        DB::transaction(function () use ($application, $plan, $token) {
+        DB::transaction(function () use ($application, $token) {
             $application->save();
             $this->provisionSchool($application, $token);
         });
-        $this->sendInvitation($application->administrator_email, $application->school_name, $token);
+        if (! $this->sendInvitation($application->administrator_email, $application->school_name, $token)) {
+            return back()->with('warning', 'School created, but the invitation email failed. Retry it from Email delivery below.');
+        }
 
         return back()->with('success', 'School created and admin invitation sent.');
     }
 
     public function receipt(SchoolPayment $payment)
     {
-        abort_unless($payment->receipt_path && \Illuminate\Support\Facades\Storage::disk('local')->exists($payment->receipt_path), 404);
+        abort_unless($payment->receipt_path && Storage::disk('local')->exists($payment->receipt_path), 404);
 
-        return \Illuminate\Support\Facades\Storage::disk('local')->download($payment->receipt_path);
+        return Storage::disk('local')->download($payment->receipt_path);
     }
 
     private function provisionSchool(SchoolApplication $application, string $token): void
@@ -140,16 +148,34 @@ class DeveloperController extends Controller
         ]);
     }
 
-    private function sendInvitation(string $email, string $school, string $token): void
+    public function retryEmail(SchoolEmailDelivery $delivery, SchoolEmailDeliveryService $mail): RedirectResponse
     {
-        $url = route('school-invitation.accept', ['token' => $token]);
-        try {
-            Mail::raw("Your Eduminio school workspace for {$school} is ready. Create your school administrator login using this one-time link (expires in 7 days): {$url}", function ($message) use ($email) {
-                $message->to($email)->subject('Your Eduminio school admin invitation');
-            });
-        } catch (\Throwable $exception) {
-            report($exception);
-        }
+        abort_unless(in_array($delivery->status, ['pending', 'failed']), 409, 'This email cannot be retried.');
+        $sent = $mail->send($delivery);
+
+        return back()->with($sent ? 'success' : 'warning', $sent ? 'Email accepted by the mail server.' : 'Email was not sent. Check the delivery status below.');
+    }
+
+    public function resendInvitation(SchoolAdminInvitation $invitation, SchoolEmailDeliveryService $mail): RedirectResponse
+    {
+        $token = Str::random(64);
+        DB::transaction(function () use ($invitation, $token) {
+            $invitation = SchoolAdminInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
+            abort_if($invitation->accepted_at, 409, 'This invitation has already been accepted.');
+            $invitation->update(['token_hash' => hash('sha256', $token), 'expires_at' => now()->addDays(7)]);
+            SchoolEmailDelivery::where('school_admin_invitation_id', $invitation->id)->whereIn('status', ['failed', 'pending'])
+                ->update(['status' => 'cancelled', 'next_attempt_at' => null]);
+        });
+        $sent = $mail->invitation($invitation->refresh(), $token);
+
+        return back()->with($sent ? 'success' : 'warning', $sent ? 'A fresh setup link was sent. The previous link no longer works.' : 'A fresh link was created, but email delivery failed. Use Retry email below.');
+    }
+
+    private function sendInvitation(string $email, string $school, string $token): bool
+    {
+        $invitation = SchoolAdminInvitation::where('token_hash', hash('sha256', $token))->firstOrFail();
+
+        return app(SchoolEmailDeliveryService::class)->invitation($invitation, $token);
     }
 
     private function features(string $text): array

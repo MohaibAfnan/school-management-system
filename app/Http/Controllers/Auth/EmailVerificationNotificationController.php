@@ -15,7 +15,13 @@ class EmailVerificationNotificationController
         $user = $request->user();
 
         if ($user->hasVerifiedEmail()) {
-            return back()->with('status', 'email-already-verified');
+            $destination = match ($user->role) {
+                'platform_admin' => 'developer.dashboard',
+                'school_admin' => 'admin.dashboard',
+                default => 'dashboard',
+            };
+
+            return redirect()->intended(route($destination))->with('status', 'email-already-verified');
         }
 
         try {

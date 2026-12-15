@@ -77,7 +77,7 @@ class TeachingAssignmentController extends Controller
             'sections' => $sectionPayloads->where('class_id', $item->id)->values(),
         ]);
 
-        $teachers = $school->staffProfiles()->where('staff_type', 'teacher')->where('status', 'active')
+        $teachers = $school->staffProfiles()->where('status', 'active')->whereHas('category', fn ($query) => $query->where('is_teaching', true))
             ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name', 'employee_number', 'designation', 'photo_path'])
             ->map(fn ($teacher) => [
                 'id' => $teacher->id,
@@ -110,11 +110,22 @@ class TeachingAssignmentController extends Controller
             'assignments' => ['present', 'array', 'max:1000'],
             'assignments.*.section_id' => ['required', 'integer', Rule::exists('school_class_sections', 'id')->where('is_active', true)],
             'assignments.*.subject_id' => ['required', 'integer', Rule::exists('subjects', 'id')->where('school_id', $school->id)->where('is_active', true)],
-            'assignments.*.teacher_id' => ['nullable', 'integer', Rule::exists('school_staff_profiles', 'id')->where('school_id', $school->id)->where('staff_type', 'teacher')->where('status', 'active')],
+            'assignments.*.teacher_id' => ['nullable', 'integer', Rule::exists('school_staff_profiles', 'id')->where('school_id', $school->id)->where('status', 'active')],
             'class_teachers' => ['present', 'array', 'max:500'],
             'class_teachers.*.section_id' => ['required', 'integer', Rule::exists('school_class_sections', 'id')->where('is_active', true)],
-            'class_teachers.*.teacher_id' => ['nullable', 'integer', Rule::exists('school_staff_profiles', 'id')->where('school_id', $school->id)->where('staff_type', 'teacher')->where('status', 'active')],
+            'class_teachers.*.teacher_id' => ['nullable', 'integer', Rule::exists('school_staff_profiles', 'id')->where('school_id', $school->id)->where('status', 'active')],
         ]);
+
+        $teacherIds = collect($data['assignments'])->pluck('teacher_id')
+            ->merge(collect($data['class_teachers'])->pluck('teacher_id'))
+            ->filter()->map(fn ($id) => (int) $id)->unique()->values();
+        if ($teacherIds->isNotEmpty()) {
+            $validTeacherCount = $school->staffProfiles()->whereIn('id', $teacherIds)->where('status', 'active')
+                ->whereHas('category', fn ($query) => $query->where('is_teaching', true))->count();
+            if ($validTeacherCount !== $teacherIds->count()) {
+                return back()->withErrors(['assignments' => 'Choose active staff members in a teaching category.']);
+            }
+        }
 
         $class = $school->schoolClasses()->where('is_active', true)->findOrFail($data['class_id']);
         $sectionIds = ! empty($data['all_classes'])

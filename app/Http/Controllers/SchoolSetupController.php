@@ -7,9 +7,11 @@ use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\SchoolClassSection;
 use App\Models\SchoolHoliday;
+use App\Models\StudentEnrollment;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -32,26 +34,29 @@ class SchoolSetupController extends Controller
             'school' => $school->only('id', 'name'),
             'academicYears' => $academicYears,
             'selectedAcademicYearId' => $selectedYear?->id,
-            'holidays' => $school->holidays()->where(function ($query) use ($selectedYear): void {
+            'holidays' => $school->holidays()->with('holidayCategory')->where(function ($query) use ($selectedYear): void {
                 $query->whereNull('academic_year_id');
                 if ($selectedYear) $query->orWhere('academic_year_id', $selectedYear->id);
             })->orderBy('start_date')->get(),
-            'holidayCategories' => $school->holidayCategories()->orderBy('name')->pluck('name'),
+            'holidayCategories' => $school->holidayCategories()->orderBy('name')->get(['id', 'name', 'slug']),
         ]);
     }
 
     public function storeHolidayCategory(Request $request): RedirectResponse
     {
         $school = $this->school($request);
-        $data = $request->validate([
-            'name' => ['required', 'string', 'max:60', Rule::unique('school_holiday_categories', 'name')->where('school_id', $school->id)],
-        ]);
+        $data = $request->validate(['name' => ['required', 'string', 'max:60']]);
+        $name = trim($data['name']);
+        $slug = Str::slug(mb_strtolower($name));
 
-        if (in_array(mb_strtolower($data['name']), self::HOLIDAY_CATEGORIES, true)) {
+        if ($slug === '' || in_array($slug, self::HOLIDAY_CATEGORIES, true)) {
             return back()->withErrors(['name' => 'That name is already one of the built-in categories.']);
         }
+        if ($school->holidayCategories()->where('slug', $slug)->exists()) {
+            return back()->withErrors(['name' => 'A category with this name already exists in your school.']);
+        }
 
-        $school->holidayCategories()->create($data);
+        $school->holidayCategories()->create(['name' => $name, 'slug' => $slug]);
 
         return back()->with('success', 'Custom holiday category added.');
     }
@@ -102,10 +107,23 @@ class SchoolSetupController extends Controller
         }
         abort_if($yearFilter !== null && ! $showAllYears && ! $selectedYear, 404);
 
-        $classes = $school->schoolClasses()
-            ->withCount(['students' => fn ($query) => $query->when($selectedYear, fn ($students) => $students->where('academic_year_id', $selectedYear->id))->where('status', 'active')])
-            ->with(['sections' => fn ($query) => $query->withCount(['students' => fn ($students) => $students->when($selectedYear, fn ($students) => $students->where('academic_year_id', $selectedYear->id))->where('status', 'active')])->orderBy('name')])
+        $classes = $school->schoolClasses()->with(['sections' => fn ($query) => $query->orderBy('name')])
             ->orderBy('sort_order')->orderBy('name')->get();
+        $enrollmentCounts = StudentEnrollment::query()->where('school_id', $school->id)->where('status', 'active')
+            ->when($selectedYear, fn ($query) => $query->where('academic_year_id', $selectedYear->id))
+            ->whereNotNull('school_class_section_id')
+            ->whereHas('student', fn ($query) => $query->where('status', 'active'))
+            ->selectRaw('school_class_section_id, COUNT(*) AS student_count')
+            ->groupBy('school_class_section_id')->pluck('student_count', 'school_class_section_id');
+        foreach ($classes as $class) {
+            $classCount = 0;
+            foreach ($class->sections as $section) {
+                $count = (int) ($enrollmentCounts->get($section->id) ?? 0);
+                $section->setAttribute('students_count', $count);
+                $classCount += $count;
+            }
+            $class->setAttribute('students_count', $classCount);
+        }
 
         return Inertia::render('school-admin/Classes', [
             'schoolName' => $school->name,
@@ -257,7 +275,7 @@ class SchoolSetupController extends Controller
     {
         return $request->validate([
             'title' => ['required', 'string', 'max:120'],
-            'category' => ['required', 'string', 'max:60', Rule::in(array_merge(self::HOLIDAY_CATEGORIES, $school->holidayCategories()->pluck('name')->all()))],
+            'holiday_category_id' => ['required', 'integer', Rule::exists('school_holiday_categories', 'id')->where('school_id', $school->id)],
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
             'recurrence' => ['required', Rule::in(['once', 'yearly'])],

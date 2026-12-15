@@ -20,17 +20,20 @@ class SchoolStaffController extends Controller
     public function index(Request $request): Response
     {
         $school = $request->user()->school()->firstOrFail();
-        $staff = $school->staffProfiles()->when($request->filled('search'), function ($query) use ($request) {
+        $staff = $school->staffProfiles()->with(['category', 'user'])->when($request->filled('search'), function ($query) use ($request) {
             $term = '%'.$request->string('search')->trim().'%';
-            $query->where(fn ($q) => $q->where('first_name', 'like', $term)->orWhere('last_name', 'like', $term)->orWhere('employee_number', 'like', $term)->orWhere('designation', 'like', $term)->orWhere('department', 'like', $term));
-        })->when($request->filled('type'), fn ($query) => $query->where('staff_type', $request->input('type')))
+            $query->where(fn ($q) => $q->where('first_name', 'like', $term)->orWhere('last_name', 'like', $term)->orWhere('employee_number', 'like', $term)->orWhere('designation', 'like', $term)->orWhere('department', 'like', $term)->orWhere('contact_email', 'like', $term)->orWhereHas('user', fn ($user) => $user->where('email', 'like', $term)));
+        })->when($request->filled('type'), function ($query) use ($request): void {
+            $categorySlug = Str::slug(mb_strtolower($request->string('type')->toString()));
+            $query->whereHas('category', fn ($category) => $category->where('slug', $categorySlug));
+        })
             ->latest('id')->paginate(15)->withQueryString();
 
         return Inertia::render('school-admin/staff/Index', [
             'schoolName' => $school->name, 'staff' => $staff, 'filters' => $request->only('search', 'type'),
-            'categories' => $school->staffProfiles()->select('staff_type')->distinct()->orderBy('staff_type')->pluck('staff_type'),
+            'categories' => $school->staffCategories()->orderBy('name')->pluck('name'),
             'count' => $school->staffProfiles()->where('status', 'active')->count(),
-            'teacherCount' => $school->staffProfiles()->where('status', 'active')->where('staff_type', 'teacher')->count(),
+            'teacherCount' => $school->staffProfiles()->where('status', 'active')->whereHas('category', fn ($query) => $query->where('is_teaching', true))->count(),
             'portalMessage' => $request->session()->get('portal_message'),
             'temporaryPassword' => $request->session()->get('portal_temporary_password'),
         ]);
@@ -41,7 +44,7 @@ class SchoolStaffController extends Controller
         $school = $request->user()->school()->firstOrFail();
         return Inertia::render('school-admin/staff/Create', [
             'schoolName' => $school->name,
-            'categories' => $school->staffProfiles()->select('staff_type')->distinct()->orderBy('staff_type')->pluck('staff_type'),
+            'categories' => $school->staffCategories()->orderBy('name')->pluck('name'),
         ]);
     }
 
@@ -59,21 +62,23 @@ class SchoolStaffController extends Controller
             'address' => ['nullable', 'string', 'max:2000'], 'emergency_contact_name' => ['nullable', 'string', 'max:160'],
             'emergency_contact_phone' => ['nullable', 'string', 'max:40'], 'email_credentials' => ['required', 'boolean'],
         ]);
-        $data['staff_type'] = Str::lower(trim($data['staff_type']));
+        $categoryName = Str::lower(trim($data['staff_type']));
         if ($data['email_credentials'] && empty($data['email'])) return back()->withErrors(['email' => 'Add an email address before requesting an email reset link.'])->withInput();
 
         $temporaryPassword = Str::password(16);
-        $staff = \Illuminate\Support\Facades\DB::transaction(function () use ($school, $data, $temporaryPassword): SchoolStaffProfile {
+        $staff = \Illuminate\Support\Facades\DB::transaction(function () use ($school, $data, $temporaryPassword, $categoryName): SchoolStaffProfile {
             School::query()->whereKey($school->id)->lockForUpdate()->firstOrFail();
+            $category = $this->findOrCreateStaffCategory($school, $categoryName);
             $employeeNumber = 'EMP'.str_pad((string) ($school->staffProfiles()->count() + 1), 4, '0', STR_PAD_LEFT);
             $loginEmail = $data['email'] ?: Str::lower($employeeNumber).'@staff.eduminio.local';
             $user = User::create([
                 'name' => trim($data['first_name'].' '.($data['middle_name'] ?? '').' '.$data['last_name']), 'email' => $loginEmail,
                 'login_id' => $employeeNumber, 'password' => $temporaryPassword, 'school_id' => $school->id,
-                'role' => 'teacher', 'is_active' => true, 'email_verified_at' => now(),
+                'is_active' => true, 'email_verified_at' => now(),
             ]);
+            $user->schoolMemberships()->create(['school_id' => $school->id, 'role' => 'teacher', 'is_active' => true]);
 
-            return $school->staffProfiles()->create([...collect($data)->except(['email_credentials', 'documents'])->all(), 'employee_number' => $employeeNumber, 'user_id' => $user->id]);
+            return $school->staffProfiles()->create([...collect($data)->except(['email_credentials', 'documents', 'staff_type', 'email'])->all(), 'staff_category_id' => $category->id, 'employee_number' => $employeeNumber, 'user_id' => $user->id]);
         });
 
         foreach ($request->file('documents', []) as $document) {
@@ -103,11 +108,11 @@ class SchoolStaffController extends Controller
     public function show(Request $request, SchoolStaffProfile $staff): Response
     {
         $school = $request->user()->school()->firstOrFail();
-        $staff = $school->staffProfiles()->with('documents')->findOrFail($staff->id);
+        $staff = $school->staffProfiles()->with(['documents', 'category', 'user'])->findOrFail($staff->id);
 
         return Inertia::render('school-admin/staff/Show', [
             'schoolName' => $school->name, 'staff' => $staff,
-            'categories' => $school->staffProfiles()->select('staff_type')->distinct()->orderBy('staff_type')->pluck('staff_type'),
+            'categories' => $school->staffCategories()->orderBy('name')->pluck('name'),
             'portalMessage' => $request->session()->get('portal_message'),
             'temporaryPassword' => $request->session()->get('portal_temporary_password'),
         ]);
@@ -116,7 +121,7 @@ class SchoolStaffController extends Controller
     public function updateSection(Request $request, SchoolStaffProfile $staff): RedirectResponse
     {
         $school = $request->user()->school()->firstOrFail();
-        $staff = $school->staffProfiles()->with('user')->findOrFail($staff->id);
+        $staff = $school->staffProfiles()->with(['user', 'category'])->findOrFail($staff->id);
         $section = $request->input('section');
         $rules = match ($section) {
             'personal' => [
@@ -136,7 +141,13 @@ class SchoolStaffController extends Controller
             default => abort(404),
         };
         $data = $request->validate($rules);
-        if (isset($data['staff_type'])) $data['staff_type'] = Str::lower(trim($data['staff_type']));
+        $email = $data['email'] ?? null;
+        unset($data['email']);
+        if (isset($data['staff_type'])) {
+            $category = $this->findOrCreateStaffCategory($school, Str::lower(trim($data['staff_type'])));
+            unset($data['staff_type']);
+            $data['staff_category_id'] = $category->id;
+        }
         $photo = $data['photo'] ?? null;
         unset($data['photo']);
         if ($photo) {
@@ -145,12 +156,15 @@ class SchoolStaffController extends Controller
             $staff->save();
             if ($old) Storage::disk('local')->delete($old);
         }
+        if ($section === 'personal' && ! $staff->user_id) {
+            $data['contact_email'] = $email;
+        }
         if ($data) $staff->update($data);
         if ($section === 'personal' && $staff->user) {
-            $loginEmail = $staff->email ?: Str::lower($staff->employee_number).'@staff.eduminio.local';
+            $loginEmail = $email ?: Str::lower($staff->employee_number).'@staff.eduminio.local';
             $changed = $staff->user->email !== $loginEmail;
             $staff->user->update(['name' => trim($staff->first_name.' '.($staff->middle_name ?? '').' '.$staff->last_name), 'email' => $loginEmail, 'email_verified_at' => $changed && $staff->email ? null : $staff->user->email_verified_at]);
-            if ($changed && $staff->email) {
+            if ($changed && $email) {
                 try { $staff->user->sendEmailVerificationNotification(); } catch (\Throwable $exception) { report($exception); }
             }
         }
@@ -204,5 +218,18 @@ class SchoolStaffController extends Controller
         $staff->update(['status' => 'inactive']);
         $staff->user?->update(['is_active' => false]);
         return redirect()->route('admin.staff.index')->with('staff_notice', 'Staff member archived; their history is preserved.');
+    }
+
+    private function findOrCreateStaffCategory(School $school, string $name): \App\Models\SchoolStaffCategory
+    {
+        $slug = Str::slug(mb_strtolower($name));
+        if ($slug === '') {
+            throw \Illuminate\Validation\ValidationException::withMessages(['staff_type' => 'Enter a valid staff category name.']);
+        }
+
+        return $school->staffCategories()->firstOrCreate(
+            ['slug' => $slug],
+            ['name' => $name, 'is_teaching' => $slug === 'teacher' || str_contains($slug, 'teacher')],
+        );
     }
 }

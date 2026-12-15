@@ -2,6 +2,7 @@
 
 use App\Models\AcademicYear;
 use App\Models\ClassTeacherAssignment;
+use App\Models\Plan;
 use App\Models\School;
 use App\Models\SchoolClass;
 use App\Models\SchoolClassSection;
@@ -24,9 +25,11 @@ test('school admins can change class and subject teachers and save a subject rea
     ]);
     $admin = User::factory()->create([
         'school_id' => $school->id,
-        'role' => 'school_admin',
         'email_verified_at' => now(),
     ]);
+    $admin->schoolMemberships()->create(['school_id' => $school->id, 'role' => 'school_admin', 'is_active' => true]);
+    $plan = Plan::create(['name' => 'Test plan', 'code' => 'test-plan', 'price_pkr' => 1000, 'duration_months' => 12, 'is_active' => true]);
+    $school->subscriptions()->create(['plan_id' => $plan->id, 'price_pkr' => 1000, 'status' => 'active', 'starts_at' => now()->subDay(), 'ends_at' => now()->addYear()]);
     $year = AcademicYear::create([
         'school_id' => $school->id,
         'name' => '2026-2027',
@@ -51,7 +54,7 @@ test('school admins can change class and subject teachers and save a subject rea
         'employee_number' => 'T-OLD',
         'first_name' => 'Old',
         'last_name' => 'Teacher',
-        'staff_type' => 'teacher',
+        'staff_category_id' => $school->staffCategories()->where('slug', 'teacher')->value('id'),
         'status' => 'active',
     ]);
     $newTeacher = SchoolStaffProfile::create([
@@ -59,7 +62,7 @@ test('school admins can change class and subject teachers and save a subject rea
         'employee_number' => 'T-NEW',
         'first_name' => 'New',
         'last_name' => 'Teacher',
-        'staff_type' => 'teacher',
+        'staff_category_id' => $school->staffCategories()->where('slug', 'teacher')->value('id'),
         'status' => 'active',
     ]);
     $previousSubject = Subject::create([

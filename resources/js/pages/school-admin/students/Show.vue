@@ -14,7 +14,7 @@ type Student = {
     school_class: { id: number; name: string; code: string } | null; school_class_section_id: number | null; academic_year_id: number | null;
     section: { name: string } | null; academic_year: { name: string } | null;
 };
-const props = defineProps<{ schoolName: string; student: Student; classes: SchoolClass[]; academicYears: { id: number; name: string; is_current: boolean }[]; portalMessage?: string | null; temporaryPassword?: string | null }>();
+const props = defineProps<{ schoolName: string; student: Student; classes: SchoolClass[]; academicYears: { id: number; name: string; is_current: boolean }[]; portalLoginId?: string | null; portalMessage?: string | null; temporaryPassword?: string | null }>();
 const editing = ref('');
 const notice = ref(props.portalMessage ?? '');
 const copiedPassword = ref(false);
@@ -60,7 +60,7 @@ function display(value: string | null | undefined) { return value || 'Not provid
                         <img v-if="photoUrl" :src="photoUrl" :alt="`${student.first_name} profile photo`" class="size-full object-cover">
                         <span v-else>{{ student.first_name.slice(0,1) }}{{ student.last_name.slice(0,1) }}</span>
                     </div>
-                    <div><p class="text-xs font-semibold uppercase tracking-wide text-white/75">{{ student.admission_number }}</p><h2 class="mt-1 text-2xl font-semibold">{{ student.first_name }} {{ student.middle_name ? `${student.middle_name} ` : '' }}{{ student.last_name }}</h2><p class="mt-1 text-sm text-white/75">{{ student.school_class?.name || 'Class not assigned' }}<span v-if="student.section"> · Section {{ student.section.name }}</span><span v-if="student.academic_year"> · {{ student.academic_year.name }}</span></p></div>
+                    <div><p class="text-xs font-semibold uppercase tracking-wide text-white/75">Roll · {{ student.admission_number }}</p><h2 class="mt-1 text-2xl font-semibold">{{ student.first_name }} {{ student.middle_name ? `${student.middle_name} ` : '' }}{{ student.last_name }}</h2><p class="mt-1 text-sm text-white/75">{{ student.school_class?.name || 'Class not assigned' }}<span v-if="student.section"> · Section {{ student.section.name }}</span><span v-if="student.academic_year"> · {{ student.academic_year.name }}</span></p><p v-if="portalLoginId" class="mt-2 text-xs text-white/80">Portal login ID <code class="ml-1 rounded bg-white/10 px-2 py-1 font-mono font-semibold text-white">{{ portalLoginId }}</code></p></div>
                 </div>
                 <div class="flex flex-wrap gap-2"><button v-if="student.user_id" type="button" class="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-[#17324d] hover:bg-white/90" @click="resetPortalPassword"><KeyRound class="size-4" />{{ student.student_email ? 'Send password reset link' : 'Reset portal password' }}</button><button v-if="student.status === 'active'" type="button" class="inline-flex items-center gap-2 rounded-xl border border-white/25 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10" @click="archiveStudent"><Archive class="size-4" />Archive</button></div>
             </div>

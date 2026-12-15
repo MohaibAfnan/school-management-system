@@ -9,6 +9,7 @@ class StudentMovement extends Model
 {
     protected $fillable = [
         'school_id', 'student_id', 'movement_type', 'effective_date',
+        'from_roll_number', 'to_roll_number',
         'from_academic_year_id', 'to_academic_year_id',
         'from_school_class_id', 'from_school_class_section_id',
         'to_school_class_id', 'to_school_class_section_id',

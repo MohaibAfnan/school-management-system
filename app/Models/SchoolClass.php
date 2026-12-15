@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 
 class SchoolClass extends Model
 {
@@ -25,8 +26,8 @@ class SchoolClass extends Model
         return $this->hasMany(SchoolClassSection::class);
     }
 
-    public function students(): HasMany
+    public function enrollments(): HasManyThrough
     {
-        return $this->hasMany(Student::class);
+        return $this->hasManyThrough(StudentEnrollment::class, SchoolClassSection::class, 'school_class_id', 'school_class_section_id');
     }
 }

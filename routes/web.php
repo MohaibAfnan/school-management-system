@@ -1,21 +1,21 @@
 <?php
 
-use Illuminate\Support\Facades\Route;
-use App\Models\Plan;
 use App\Http\Controllers\Auth\EmailVerificationNotificationController;
 use App\Http\Controllers\DeveloperController;
+use App\Http\Controllers\PromotionTransferController;
 use App\Http\Controllers\SchoolApplicationController;
 use App\Http\Controllers\SchoolDashboardController;
-use App\Http\Controllers\SchoolSetupController;
 use App\Http\Controllers\SchoolInvitationController;
-use App\Http\Controllers\StudentController;
+use App\Http\Controllers\SchoolSetupController;
 use App\Http\Controllers\SchoolStaffController;
+use App\Http\Controllers\SchoolSubscriptionController;
+use App\Http\Controllers\StudentController;
 use App\Http\Controllers\SubjectController;
 use App\Http\Controllers\TeachingAssignmentController;
-use App\Http\Controllers\PromotionTransferController;
 use App\Http\Controllers\TimetableController;
+use App\Models\Plan;
+use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
-
 
 Route::get('/', function () {
     return Inertia::render('Welcome', [
@@ -34,11 +34,15 @@ Route::get('/school-admin/invitation/{token}', [SchoolInvitationController::clas
 Route::post('/school-admin/invitation/{token}', [SchoolInvitationController::class, 'accept'])->middleware('throttle:5,1')->name('school-invitation.store');
 
 Route::middleware(['auth', 'verified'])->group(function () {
+    Route::get('/subscription', [SchoolSubscriptionController::class, 'show'])->middleware('role:school_admin,student,teacher')->name('subscription.show');
+    Route::post('/subscription/renew', [SchoolSubscriptionController::class, 'store'])->middleware(['role:school_admin', 'throttle:5,1'])->name('subscription.renew');
+    Route::get('/subscription/receipts/{renewal}', [SchoolSubscriptionController::class, 'receipt'])->middleware('role:school_admin')->name('subscription.receipt');
     Route::get('dashboard', fn () => Inertia::render('Dashboard'))->middleware('role:student,teacher')->name('dashboard');
     Route::get('/admin/dashboard', SchoolDashboardController::class)->middleware('role:school_admin')->name('admin.dashboard');
     Route::middleware('role:school_admin')->prefix('admin/students')->name('admin.students.')->controller(StudentController::class)->group(function () {
         Route::get('/', 'index')->name('index');
         Route::get('/admit', 'create')->name('create');
+        Route::post('/guardian-lookup', 'lookupGuardian')->middleware('throttle:12,1')->name('guardian-lookup');
         Route::post('/', 'store')->name('store');
         Route::patch('/{student}/details', 'updateSection')->whereNumber('student')->name('details.update');
         Route::post('/{student}/portal-password', 'resetPortalPassword')->whereNumber('student')->name('portal-password.reset');
@@ -92,6 +96,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/generate', 'generate')->name('generate');
     });
     Route::get('/admin/pages/{page}', function (string $page) {
+        if ($page === 'calendar') {
+            return redirect()->route('admin.setup.index');
+        }
         if ($page === 'classes') {
             return redirect()->route('admin.classes.index');
         }
@@ -141,6 +148,10 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::delete('/classes/{schoolClass}', 'archiveClass')->name('classes.archive');
     });
     Route::prefix('developer')->name('developer.')->middleware('role:platform_admin')->group(function () {
+        Route::post('/emails/{delivery}/retry', [DeveloperController::class, 'retryEmail'])->middleware('throttle:10,1')->name('emails.retry');
+        Route::post('/invitations/{invitation}/resend', [DeveloperController::class, 'resendInvitation'])->middleware('throttle:5,1')->name('invitations.resend');
+        Route::post('/renewals/{renewal}/review', [SchoolSubscriptionController::class, 'review'])->name('renewals.review');
+        Route::get('/renewals/{renewal}/receipt', [SchoolSubscriptionController::class, 'receipt'])->name('renewals.receipt');
         Route::get('/', [DeveloperController::class, 'dashboard'])->name('dashboard');
         Route::post('/plans', [DeveloperController::class, 'storePlan'])->name('plans.store');
         Route::put('/plans/{plan}', [DeveloperController::class, 'updatePlan'])->name('plans.update');

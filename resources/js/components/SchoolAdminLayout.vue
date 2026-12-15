@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { Component } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Menu, X, GraduationCap, UsersRound, CalendarDays, BookOpen, Clock3, UserRoundCog, ClipboardCheck, FileSpreadsheet, Wallet, ContactRound, ArrowLeftRight, Megaphone, LibraryBig, Bus, BedDouble, Boxes, Banknote, Award, BarChart3, ShieldCheck, ScrollText, CircleHelp, Settings, BookMarked, Search, LogOut, ChevronRight } from '@lucide/vue';
+import { Menu, X, GraduationCap, UsersRound, CalendarDays, BookOpen, Clock3, UserRoundCog, ClipboardCheck, FileSpreadsheet, Wallet, ContactRound, ArrowLeftRight, Megaphone, LibraryBig, Bus, BedDouble, Boxes, Banknote, Award, BarChart3, ShieldCheck, ScrollText, CircleHelp, Settings, Search, LogOut, ChevronRight } from '@lucide/vue';
 import AppLogo from '@/components/AppLogo.vue';
 
 const props = withDefaults(defineProps<{ title: string; schoolName?: string }>(), { schoolName: 'School workspace' });
@@ -23,8 +23,7 @@ const navigation: { label: string; items: { label: string; href: string; icon: C
         { label: 'Promotion & transfers', href: '/admin/transfers', icon: ArrowLeftRight, keywords: 'promote class move student rollover' },
     ] },
     { label: 'Academics', items: [
-        { label: 'Academic setup', href: '/admin/setup', icon: CalendarDays, keywords: 'school year calendar province zone' },
-        { label: 'Academic calendar', href: '/admin/pages/calendar', icon: BookMarked, keywords: 'holidays events' },
+        { label: 'Academic setup', href: '/admin/setup', icon: CalendarDays, keywords: 'school year calendar holidays events province zone' },
         { label: 'Teaching assignments', href: '/admin/teaching-assignments', icon: UserRoundCog, keywords: 'assign teachers subjects class section' },
         { label: 'Timetable', href: '/admin/timetable', icon: Clock3, keywords: 'schedule periods weekly lesson planner' },
         { label: 'Student attendance', href: '/admin/pages/attendance', icon: ClipboardCheck, keywords: 'absence present absent' },
@@ -46,6 +45,7 @@ const navigation: { label: string; items: { label: string; href: string; icon: C
         { label: 'Certificates', href: '/admin/pages/certificates', icon: Award, keywords: 'documents leaving enrollment' },
     ] },
     { label: 'Administration', items: [
+        { label: 'Subscription', href: '/subscription', icon: Wallet, keywords: 'plan renew payment billing access' },
         { label: 'Reports', href: '/admin/pages/reports', icon: BarChart3 },
         { label: 'User access', href: '/admin/pages/user-access', icon: ShieldCheck },
         { label: 'Audit log', href: '/admin/pages/audit-log', icon: ScrollText },
@@ -129,7 +129,7 @@ function handleSearchKeydown(event: KeyboardEvent) {
                             :class="activeUrl === item.href ? 'bg-[#e8f5f2] text-[#11796f]' : 'text-[#536b7d] hover:bg-[#f4f7f9] hover:text-[#17324d]'">
                             <component :is="item.icon" class="size-[17px] shrink-0" />
                             <span class="min-w-0 flex-1">{{ item.label }}</span>
-                            <span v-if="!['/admin/setup', '/admin/classes', '/admin/students', '/admin/staff', '/admin/subjects', '/admin/teaching-assignments', '/admin/timetable'].includes(item.href)" class="rounded-md bg-[#f1f4f6] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#8b9ba7]">Soon</span>
+                            <span v-if="!['/admin/setup', '/admin/classes', '/admin/students', '/admin/staff', '/admin/subjects', '/admin/teaching-assignments', '/admin/timetable', '/admin/transfers', '/subscription'].includes(item.href)" class="rounded-md bg-[#f1f4f6] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#8b9ba7]">Soon</span>
                         </Link>
                     </div>
                 </section>

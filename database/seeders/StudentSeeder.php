@@ -4,6 +4,8 @@ namespace Database\Seeders;
 
 use App\Models\School;
 use App\Models\Student;
+use App\Models\StudentEnrollment;
+use App\Support\StudentRollNumber;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -24,7 +26,7 @@ class StudentSeeder extends Seeder
         $schoolId = config('student_seed.school_id');
         $school = $schoolId
             ? School::query()->findOrFail($schoolId)
-            : School::query()->whereHas('users', fn ($query) => $query->where('role', 'school_admin'))->orderBy('id')->first()
+            : School::query()->whereHas('users.schoolMemberships', fn ($query) => $query->where('role', 'school_admin')->where('is_active', true))->orderBy('id')->first()
                 ?? School::query()->orderBy('id')->first();
 
         if (! $school) {
@@ -54,30 +56,13 @@ class StudentSeeder extends Seeder
         }
 
         // Use the same roll-number shape as admissions: sequence + school + class + year.
-        $schoolCode = $this->schoolCode($school->name);
-        $yearCode = $academicYear->start_date->format('y');
-        $prefixesByClass = $classes->mapWithKeys(fn ($class) => [
-            $class->id => $schoolCode.mb_strtoupper($class->code).$yearCode,
+        $suffixesByClass = $classes->mapWithKeys(fn ($class) => [
+            $class->id => StudentRollNumber::suffixFor($school, $class, $academicYear),
         ]);
 
-        // Continue each class sequence after any students already in this school.
-        $nextSequenceByClass = $prefixesByClass->mapWithKeys(function (string $prefix, int|string $classId) use ($school): array {
-            $lastSequence = Student::query()
-                ->where('school_id', $school->id)
-                ->where('admission_number', 'like', '%'.$prefix)
-                ->pluck('admission_number')
-                ->map(function (string $rollNumber) use ($prefix): int {
-                    if (! str_ends_with($rollNumber, $prefix)) {
-                        return 0;
-                    }
-
-                    $sequence = substr($rollNumber, 0, -strlen($prefix));
-
-                    return ctype_digit($sequence) ? (int) $sequence : 0;
-                })
-                ->max() ?? 0;
-
-            return [$classId => $lastSequence];
+        // Read one aggregate per class instead of loading every existing roll number into PHP.
+        $nextSequenceByClass = $classes->mapWithKeys(function ($class) use ($school, $academicYear): array {
+            return [$class->id => StudentRollNumber::lastSequenceFor($school, $class, $academicYear)];
         });
 
         $alreadySeeded = Student::query()
@@ -100,28 +85,22 @@ class StudentSeeder extends Seeder
             $batchCount = min(self::BATCH_SIZE, $remaining - $inserted);
             $students = Student::factory()->count($batchCount)->make();
             $rows = [];
+            $placementsForBatch = [];
 
             foreach ($students as $student) {
                 $placement = $placements[$placementIndex % $placements->count()];
                 $placementIndex++;
                 $sequence = $nextSequenceByClass[$placement['class_id']] + 1;
                 $nextSequenceByClass[$placement['class_id']] = $sequence;
-                $rollPrefix = $prefixesByClass[$placement['class_id']];
+                $rollSuffix = $suffixesByClass[$placement['class_id']];
                 $testNumber = $alreadySeeded + $inserted + 1;
 
                 $student->forceFill([
                     'school_id' => $school->id,
                     'user_id' => null,
-                    'admission_number' => str_pad((string) $sequence, 2, '0', STR_PAD_LEFT).$rollPrefix,
-                    'student_email' => null,
                     'admission_date' => $academicYear->start_date->toDateString(),
                     'admission_type' => 'new',
-                    'school_class_id' => $placement['class_id'],
-                    'school_class_section_id' => $placement['section_id'],
-                    'academic_year_id' => $academicYear->id,
                     'identification_number' => 'EDUM-TEST-'.str_pad((string) $testNumber, 6, '0', STR_PAD_LEFT),
-                    'city' => $school->city,
-                    'district' => $school->city,
                     'nationality' => 'Pakistani',
                     'status' => 'active',
                 ]);
@@ -131,12 +110,37 @@ class StudentSeeder extends Seeder
                 $attributes['created_at'] = $timestamp;
                 $attributes['updated_at'] = $timestamp;
                 $rows[] = $attributes;
+                $placementsForBatch[] = [
+                    'identification_number' => $student->identification_number,
+                    'school_class_section_id' => $placement['section_id'],
+                    'roll_number' => str_pad((string) $sequence, 2, '0', STR_PAD_LEFT).$rollSuffix,
+                ];
 
                 $inserted++;
             }
 
             // Small transactions keep memory and database locks bounded.
-            DB::transaction(fn () => DB::table('students')->insert($rows));
+            DB::transaction(function () use ($rows, $placementsForBatch, $school, $academicYear, $timestamp): void {
+                DB::table('students')->insert($rows);
+                $studentIds = DB::table('students')->where('school_id', $school->id)
+                    ->whereIn('identification_number', collect($placementsForBatch)->pluck('identification_number'))
+                    ->pluck('id', 'identification_number');
+                if ($studentIds->count() !== count($placementsForBatch)) {
+                    throw new RuntimeException('A generated student could not be linked to the enrollment batch. The transaction was rolled back.');
+                }
+
+                $enrollments = collect($placementsForBatch)->map(fn (array $placement): array => [
+                    'school_id' => $school->id,
+                    'student_id' => $studentIds[$placement['identification_number']],
+                    'academic_year_id' => $academicYear->id,
+                    'school_class_section_id' => $placement['school_class_section_id'],
+                    'roll_number' => $placement['roll_number'],
+                    'status' => 'active',
+                    'created_at' => $timestamp,
+                    'updated_at' => $timestamp,
+                ])->all();
+                DB::table('student_enrollments')->insert($enrollments);
+            });
 
             if ($inserted % 10_000 === 0 || $inserted === $remaining) {
                 $this->command?->info("Inserted {$inserted} of {$remaining} remaining test students.");
@@ -147,13 +151,4 @@ class StudentSeeder extends Seeder
         $this->command?->info("Done. {$school->name} now has {$totalSeeded} generated test students.");
     }
 
-    private function schoolCode(string $name): string
-    {
-        $words = preg_split('/\s+/', trim($name)) ?: [];
-        $initials = count($words) === 1
-            ? mb_substr($words[0], 0, 5)
-            : collect($words)->map(fn (string $word) => mb_substr($word, 0, 1))->implode('');
-
-        return mb_strtoupper(mb_substr($initials ?: mb_substr($name, 0, 3), 0, 5));
-    }
 }

@@ -3,12 +3,15 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SchoolHoliday extends Model
 {
+    protected $appends = ['category', 'category_name'];
+
     protected $fillable = [
-        'school_id', 'academic_year_id', 'title', 'category', 'start_date', 'end_date', 'recurrence', 'notes',
+        'school_id', 'academic_year_id', 'holiday_category_id', 'title', 'start_date', 'end_date', 'recurrence', 'notes',
     ];
 
     protected function casts(): array
@@ -24,5 +27,20 @@ class SchoolHoliday extends Model
     public function academicYear(): BelongsTo
     {
         return $this->belongsTo(AcademicYear::class);
+    }
+
+    public function holidayCategory(): BelongsTo
+    {
+        return $this->belongsTo(SchoolHolidayCategory::class, 'holiday_category_id');
+    }
+
+    protected function category(): Attribute
+    {
+        return Attribute::get(fn () => $this->holidayCategory?->slug);
+    }
+
+    protected function categoryName(): Attribute
+    {
+        return Attribute::get(fn () => $this->holidayCategory?->name);
     }
 }

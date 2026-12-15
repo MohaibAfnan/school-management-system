@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SchoolHolidayCategory extends Model
 {
-    protected $fillable = ['school_id', 'name'];
+    protected $fillable = ['school_id', 'name', 'slug'];
 
     public function school(): BelongsTo
     {
