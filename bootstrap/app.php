@@ -19,6 +19,11 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias(['role' => EnsureRole::class]);
         $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
+        $middleware->redirectUsersTo(function (Request $request): string {
+            $route = $request->user()?->workspaceRoute();
+
+            return route($route ?? 'home', absolute: false);
+        });
 
         $middleware->web(append: [
             HandleAppearance::class,

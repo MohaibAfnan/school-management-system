@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { CalendarDays, ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Repeat } from '@lucide/vue';
+import { CalendarDays, ChevronLeft, ChevronRight, Plus, X, Trash2, Pencil, Repeat, Settings2 } from '@lucide/vue';
 import SchoolAdminLayout from '@/components/SchoolAdminLayout.vue';
 
-type AcademicYear = { id: number; name: string; start_date: string; end_date: string; is_current: boolean };
+type AcademicYear = { id: number; name: string; start_date: string; end_date: string; summer_break_start: string | null; summer_break_end: string | null; winter_break_start: string | null; winter_break_end: string | null; is_current: boolean; usage: Record<string, number> };
 type HolidayCategory = { id: number; name: string; slug: string };
 type Holiday = { id: number; academic_year_id: number | null; holiday_category_id: number; title: string; category: string; category_name: string; start_date: string; end_date: string; recurrence: 'once' | 'yearly'; notes: string | null };
 type CalendarDay = { date: Date; key: string; inMonth: boolean; events: Holiday[] };
@@ -17,6 +17,7 @@ const props = defineProps<{
 const success = ref('');
 const selectedAcademicYearId = ref(props.selectedAcademicYearId ? String(props.selectedAcademicYearId) : '');
 const selectedYear = computed(() => props.academicYears.find((year) => String(year.id) === selectedAcademicYearId.value) ?? null);
+const editingAcademicYear = computed(() => props.academicYears.find((year) => year.id === editingAcademicYearId.value) ?? null);
 const latestAcademicYear = computed(() => [...props.academicYears].sort((a, b) => b.start_date.localeCompare(a.start_date))[0] ?? null);
 const today = new Date();
 const initialStart = selectedYear.value?.start_date ? new Date(`${selectedYear.value.start_date.slice(0, 10)}T00:00:00`) : today;
@@ -25,6 +26,10 @@ const selectedDate = ref(dateKey(initialStart.getFullYear() === today.getFullYea
 const calendarView = ref<'month' | 'year'>('month');
 const showHolidayModal = ref(false);
 const showAcademicYearModal = ref(false);
+const showManageYears = ref(false);
+const showDeleteYearModal = ref(false);
+const editingAcademicYearId = ref<number | null>(null);
+const yearToDelete = ref<AcademicYear | null>(null);
 const showBreakFields = ref(false);
 const academicYearNameEdited = ref(false);
 const showCategoryInput = ref(false);
@@ -153,6 +158,7 @@ function holidayDates(holiday: Holiday) {
 
 const defaultCategoryId = () => String(props.holidayCategories.find((category) => category.slug === 'school')?.id ?? '');
 const holidayForm = useForm({ title: '', holiday_category_id: defaultCategoryId(), start_date: selectedDate.value, end_date: selectedDate.value, recurrence: 'once', academic_year_id: selectedAcademicYearId.value, notes: '' });
+const deletingAcademicYear = useForm({ academic_year: '' });
 const academicYearDefaults = nextAcademicYearDates();
 const academicYearForm = useForm({
     name: suggestedAcademicYearName(academicYearDefaults.start_date, academicYearDefaults.end_date),
@@ -168,20 +174,34 @@ watch(() => [academicYearForm.start_date, academicYearForm.end_date], () => {
     }
 });
 watch(() => props.selectedAcademicYearId, syncSelectedYear);
-function openAcademicYearModal() {
-    const dates = nextAcademicYearDates();
+function openAcademicYearModal(year?: AcademicYear) {
+    editingAcademicYearId.value = year?.id ?? null;
     academicYearForm.reset();
     academicYearForm.clearErrors();
-    academicYearForm.name = suggestedAcademicYearName(dates.start_date, dates.end_date);
-    academicYearForm.start_date = dates.start_date;
-    academicYearForm.end_date = dates.end_date;
-    academicYearForm.summer_break_start = '';
-    academicYearForm.summer_break_end = '';
-    academicYearForm.winter_break_start = '';
-    academicYearForm.winter_break_end = '';
-    academicYearForm.is_current = props.academicYears.length === 0;
-    academicYearNameEdited.value = false;
-    showBreakFields.value = false;
+    if (year) {
+        academicYearForm.name = year.name;
+        academicYearForm.start_date = year.start_date.slice(0, 10);
+        academicYearForm.end_date = year.end_date.slice(0, 10);
+        academicYearForm.summer_break_start = year.summer_break_start?.slice(0, 10) ?? '';
+        academicYearForm.summer_break_end = year.summer_break_end?.slice(0, 10) ?? '';
+        academicYearForm.winter_break_start = year.winter_break_start?.slice(0, 10) ?? '';
+        academicYearForm.winter_break_end = year.winter_break_end?.slice(0, 10) ?? '';
+        academicYearForm.is_current = year.is_current;
+        academicYearNameEdited.value = true;
+        showBreakFields.value = Boolean(year.summer_break_start || year.summer_break_end || year.winter_break_start || year.winter_break_end);
+    } else {
+        const dates = nextAcademicYearDates();
+        academicYearForm.name = suggestedAcademicYearName(dates.start_date, dates.end_date);
+        academicYearForm.start_date = dates.start_date;
+        academicYearForm.end_date = dates.end_date;
+        academicYearForm.summer_break_start = '';
+        academicYearForm.summer_break_end = '';
+        academicYearForm.winter_break_start = '';
+        academicYearForm.winter_break_end = '';
+        academicYearForm.is_current = props.academicYears.length === 0;
+        academicYearNameEdited.value = false;
+        showBreakFields.value = false;
+    }
     showAcademicYearModal.value = true;
 }
 function restoreSuggestedYearName() {
@@ -192,11 +212,52 @@ function closeAcademicYearModal() {
     if (!academicYearForm.processing) showAcademicYearModal.value = false;
 }
 function saveAcademicYear() {
-    academicYearForm.post('/admin/setup/academic-years', {
+    const yearId = editingAcademicYearId.value;
+    const yearName = academicYearForm.name;
+    const options = {
         preserveScroll: true,
         onSuccess: () => {
             showAcademicYearModal.value = false;
-            success.value = `Academic year ${academicYearForm.name} added.`;
+            showManageYears.value = false;
+            success.value = yearId ? `Academic year ${yearName} updated.` : `Academic year ${yearName} added.`;
+        },
+    };
+    if (yearId) academicYearForm.put(`/admin/setup/academic-years/${yearId}`, options);
+    else academicYearForm.post('/admin/setup/academic-years', options);
+}
+const usageNames: Record<string, string> = {
+    result_exams: 'exam sessions',
+    student_enrollments: 'student enrollments', student_movements: 'student movements',
+    teaching_assignments: 'subject teacher assignments', class_teacher_assignments: 'class teacher assignments',
+    holidays: 'one-time holidays', timetable_settings: 'timetable settings', timetable_periods: 'timetable periods',
+    timetable_requirements: 'timetable requirements', timetable_entries: 'timetable entries',
+};
+function usageTotal(year: AcademicYear) {
+    return Object.values(year.usage ?? {}).reduce((total, count) => total + Number(count), 0);
+}
+function usageDetails(year: AcademicYear) {
+    return Object.entries(year.usage ?? {}).filter(([, count]) => count > 0)
+        .map(([key, count]) => `${count} ${usageNames[key] ?? key}`);
+}
+function editAcademicYear(year: AcademicYear) {
+    showManageYears.value = false;
+    openAcademicYearModal(year);
+}
+function openDeleteAcademicYear(year: AcademicYear) {
+    yearToDelete.value = year;
+    deletingAcademicYear.clearErrors();
+    showDeleteYearModal.value = true;
+}
+function deleteAcademicYear() {
+    if (!yearToDelete.value || usageTotal(yearToDelete.value) > 0) return;
+    const name = yearToDelete.value.name;
+    deletingAcademicYear.delete(`/admin/setup/academic-years/${yearToDelete.value.id}`, {
+        preserveScroll: true,
+        onSuccess: () => {
+            showDeleteYearModal.value = false;
+            showManageYears.value = false;
+            yearToDelete.value = null;
+            success.value = `Academic year ${name} deleted.`;
         },
     });
 }
@@ -254,7 +315,7 @@ function deleteHoliday(holiday: Holiday) {
     <SchoolAdminLayout title="Academic calendar" :school-name="school.name">
         <header class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div><p class="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.14em] text-[#168f82]"><CalendarDays class="size-4" />Academics</p><h2 class="mt-2 text-3xl font-semibold tracking-tight text-[#17324d]">Academic calendar</h2><p class="mt-2 max-w-2xl text-sm leading-6 text-[#708496]">View your school calendar by month or year, and manage one-time or recurring holidays.</p></div>
-            <div class="flex flex-wrap gap-2 self-start sm:self-auto"><button type="button" class="inline-flex h-11 items-center gap-2 rounded-xl border border-[#d5e0e8] bg-white px-4 text-sm font-semibold text-[#365168] shadow-sm transition hover:border-[#168f82] hover:bg-[#f7fbfa] hover:text-[#11796f]" @click="openAcademicYearModal()"><CalendarDays class="size-4" />Add academic year</button><button type="button" class="inline-flex h-11 items-center gap-2 rounded-xl bg-[#168f82] px-4 text-sm font-semibold text-white shadow-sm hover:bg-[#11796f]" @click="openHolidayForm()"><Plus class="size-4" />Add holiday</button></div>
+            <div class="flex flex-wrap gap-2 self-start sm:self-auto"><button type="button" class="inline-flex h-11 items-center gap-2 rounded-xl border border-[#d5e0e8] bg-white px-4 text-sm font-semibold text-[#365168] shadow-sm transition hover:border-[#168f82] hover:bg-[#f7fbfa] hover:text-[#11796f]" @click="showManageYears = true"><Settings2 class="size-4" />Manage academic years</button><button type="button" class="inline-flex h-11 items-center gap-2 rounded-xl border border-[#d5e0e8] bg-white px-4 text-sm font-semibold text-[#365168] shadow-sm transition hover:border-[#168f82] hover:bg-[#f7fbfa] hover:text-[#11796f]" @click="openAcademicYearModal()"><CalendarDays class="size-4" />Add academic year</button><button type="button" class="inline-flex h-11 items-center gap-2 rounded-xl bg-[#168f82] px-4 text-sm font-semibold text-white shadow-sm hover:bg-[#11796f]" @click="openHolidayForm()"><Plus class="size-4" />Add holiday</button></div>
         </header>
         <div v-if="success" role="status" class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">{{ success }}</div>
 
@@ -314,13 +375,18 @@ function deleteHoliday(holiday: Holiday) {
             <div v-else class="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 sm:p-5"><article v-for="month in yearMonths" :key="month.month" class="rounded-xl border border-[#e2eaf0] p-3"><h4 class="mb-2 text-sm font-semibold text-[#17324d]">{{ month.name }}</h4><div class="grid grid-cols-7 text-center text-[9px] font-semibold text-[#94a3ae]"><span v-for="weekday in weekdays" :key="weekday" class="py-1">{{ weekday.slice(0, 1) }}</span></div><div class="grid grid-cols-7 text-center"> <button v-for="day in month.days" :key="day.key" type="button" class="relative mx-auto flex size-7 items-center justify-center rounded-full text-[10px]" :class="[day.inMonth ? 'text-[#536b7d] hover:bg-[#f1f7f6]' : 'text-[#c3ccd3]', day.events.length ? 'font-bold text-[#11796f]' : '', day.key === dateKey(today) ? 'bg-[#17324d] text-white' : '']" :aria-label="`${day.key}${day.events.length ? `, ${day.events.map((event) => event.title).join(', ')}` : ''}`" @click="selectDay(day); calendarView = 'month'"><span>{{ day.date.getDate() }}</span><i v-if="day.events.length && day.key !== dateKey(today)" class="absolute bottom-0.5 size-1 rounded-full bg-[#168f82]"></i></button></div></article></div>
         </section>
 
-        <div v-if="showAcademicYearModal" class="fixed inset-0 z-[85] flex items-end justify-center bg-[#10283c]/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="closeAcademicYearModal" @keydown.esc="closeAcademicYearModal"><section role="dialog" aria-modal="true" aria-labelledby="academic-year-form-title" class="max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-2xl sm:rounded-2xl sm:p-6"><div class="flex items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-[#168f82]">School calendar</p><h3 id="academic-year-form-title" class="mt-1 text-xl font-semibold text-[#17324d]">Add academic year</h3><p class="mt-1 max-w-lg text-sm leading-5 text-[#708496]">We’ll suggest the next date range from your latest academic year. Review and adjust the dates before saving.</p></div><button type="button" aria-label="Close academic year form" :disabled="academicYearForm.processing" class="rounded-lg p-2 text-[#708496] hover:bg-[#f1f5f7] disabled:opacity-50" @click="closeAcademicYearModal"><X class="size-5" /></button></div>
-            <form class="mt-5 space-y-4" @submit.prevent="saveAcademicYear"><div class="grid gap-3 sm:grid-cols-2"><label class="block text-sm font-medium text-[#365168]">Academic year name<span class="mt-1 flex items-center gap-2"><input v-model="academicYearForm.name" required maxlength="20" :class="field" placeholder="2027-2028" @input="academicYearNameEdited = true"><button v-if="academicYearNameEdited" type="button" class="shrink-0 text-xs font-semibold text-[#11796f] hover:underline" @click="restoreSuggestedYearName">Use suggested</button></span><small v-if="academicYearForm.errors.name" :class="errorClass">{{ academicYearForm.errors.name }}</small><small v-else class="mt-1 block text-xs font-normal text-[#8293a0]">Suggested from the start and end dates; you can rename it.</small></label><div class="flex items-center rounded-xl border border-[#dce6ed] bg-[#f8fafb] px-3 py-3 text-xs leading-5 text-[#536b7d]"><CalendarDays class="mr-2 size-4 shrink-0 text-[#168f82]" /><span v-if="latestAcademicYear">Next after <strong class="text-[#17324d]">{{ latestAcademicYear.name }}</strong></span><span v-else>This will be your school’s first academic year.</span></div><label class="block text-sm font-medium text-[#365168]">Starts<input v-model="academicYearForm.start_date" required type="date" :class="field"><small v-if="academicYearForm.errors.start_date" :class="errorClass">{{ academicYearForm.errors.start_date }}</small></label><label class="block text-sm font-medium text-[#365168]">Ends<input v-model="academicYearForm.end_date" required type="date" :min="academicYearForm.start_date" :class="field"><small v-if="academicYearForm.errors.end_date" :class="errorClass">{{ academicYearForm.errors.end_date }}</small></label></div>
+        <div v-if="showManageYears" class="fixed inset-0 z-[84] flex items-end justify-center bg-[#10283c]/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="showManageYears = false"><section role="dialog" aria-modal="true" aria-labelledby="manage-years-title" class="max-h-[90vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-3xl sm:rounded-2xl sm:p-6"><div class="flex items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-[#168f82]">School calendar</p><h3 id="manage-years-title" class="mt-1 text-xl font-semibold text-[#17324d]">Manage academic years</h3><p class="mt-1 max-w-xl text-sm leading-5 text-[#708496]">Edit year dates and status. Linked school records are counted before deletion so important history stays safe.</p></div><button type="button" aria-label="Close academic year manager" class="rounded-lg p-2 text-[#708496] hover:bg-[#f1f5f7]" @click="showManageYears = false"><X class="size-5" /></button></div><div v-if="!academicYears.length" class="mt-5 rounded-xl border border-dashed border-[#d5e0e8] p-8 text-center text-sm text-[#708496]">No academic years have been created yet.</div><div v-else class="mt-5 space-y-3"><article v-for="year in academicYears" :key="year.id" class="rounded-2xl border border-[#dfe8ed] bg-[#fbfcfd] p-4"><div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h4 class="font-semibold text-[#17324d]">{{ year.name }}</h4><span v-if="year.is_current" class="rounded-full bg-[#e8f5f2] px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-[#11796f]">Current</span></div><p class="mt-1 text-sm text-[#536b7d]">{{ year.start_date.slice(0, 10) }} – {{ year.end_date.slice(0, 10) }}</p><p class="mt-2 text-xs text-[#708496]">{{ usageTotal(year) }} linked {{ usageTotal(year) === 1 ? 'record' : 'records' }}</p><div v-if="usageDetails(year).length" class="mt-2 flex flex-wrap gap-1.5"><span v-for="item in usageDetails(year)" :key="item" class="rounded-full border border-[#e2eaf0] bg-white px-2.5 py-1 text-[10px] text-[#536b7d]">{{ item }}</span></div></div><div class="flex shrink-0 gap-2"><button type="button" class="inline-flex items-center gap-2 rounded-xl border border-[#d5e0e8] bg-white px-3 py-2 text-sm font-semibold text-[#365168] hover:border-[#168f82] hover:text-[#11796f]" @click="editAcademicYear(year)"><Pencil class="size-4" />Edit</button><button type="button" class="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50" @click="openDeleteAcademicYear(year)"><Trash2 class="size-4" />Delete</button></div></div></article></div><div class="mt-5 flex justify-end border-t border-[#edf1f4] pt-4"><button type="button" class="rounded-xl bg-[#17324d] px-4 py-2.5 text-sm font-semibold text-white" @click="showManageYears = false">Done</button></div></section></div>
+
+        <div v-if="showAcademicYearModal" class="fixed inset-0 z-[85] flex items-end justify-center bg-[#10283c]/50 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="closeAcademicYearModal" @keydown.esc="closeAcademicYearModal"><section role="dialog" aria-modal="true" aria-labelledby="academic-year-form-title" class="max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-2xl sm:rounded-2xl sm:p-6"><div class="flex items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-[#168f82]">School calendar</p><h3 id="academic-year-form-title" class="mt-1 text-xl font-semibold text-[#17324d]">{{ editingAcademicYearId ? 'Edit academic year' : 'Add academic year' }}</h3><p class="mt-1 max-w-lg text-sm leading-5 text-[#708496]">{{ editingAcademicYearId ? 'Updates apply to the selected year and all records that reference it. Review the dates carefully before saving.' : 'We’ll suggest the next date range from your latest academic year. Review and adjust the dates before saving.' }}</p></div><button type="button" aria-label="Close academic year form" :disabled="academicYearForm.processing" class="rounded-lg p-2 text-[#708496] hover:bg-[#f1f5f7] disabled:opacity-50" @click="closeAcademicYearModal"><X class="size-5" /></button></div>
+            <div v-if="editingAcademicYearId && editingAcademicYear && usageTotal(editingAcademicYear)" class="mt-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-5 text-amber-950"><strong>Dates affect linked records.</strong> This academic year has {{ usageTotal(editingAcademicYear) }} linked records. Updating dates will not move those records, so check that your new range still matches the school year.</div>
+            <form class="mt-5 space-y-4" @submit.prevent="saveAcademicYear"><div class="grid gap-3 sm:grid-cols-2"><label class="block text-sm font-medium text-[#365168]">Academic year name<span class="mt-1 flex items-center gap-2"><input v-model="academicYearForm.name" required maxlength="20" :class="field" placeholder="2027-2028" @input="academicYearNameEdited = true"><button v-if="academicYearNameEdited && !editingAcademicYearId" type="button" class="shrink-0 text-xs font-semibold text-[#11796f] hover:underline" @click="restoreSuggestedYearName">Use suggested</button></span><small v-if="academicYearForm.errors.name" :class="errorClass">{{ academicYearForm.errors.name }}</small><small v-else-if="!editingAcademicYearId" class="mt-1 block text-xs font-normal text-[#8293a0]">Suggested from the start and end dates; you can rename it.</small></label><div class="flex items-center rounded-xl border border-[#dce6ed] bg-[#f8fafb] px-3 py-3 text-xs leading-5 text-[#536b7d]"><CalendarDays class="mr-2 size-4 shrink-0 text-[#168f82]" /><span v-if="editingAcademicYear">Editing <strong class="text-[#17324d]">{{ editingAcademicYear.name }}</strong></span><span v-else-if="latestAcademicYear">Next after <strong class="text-[#17324d]">{{ latestAcademicYear.name }}</strong></span><span v-else>This will be your school’s first academic year.</span></div><label class="block text-sm font-medium text-[#365168]">Starts<input v-model="academicYearForm.start_date" required type="date" :class="field"><small v-if="academicYearForm.errors.start_date" :class="errorClass">{{ academicYearForm.errors.start_date }}</small></label><label class="block text-sm font-medium text-[#365168]">Ends<input v-model="academicYearForm.end_date" required type="date" :min="academicYearForm.start_date" :class="field"><small v-if="academicYearForm.errors.end_date" :class="errorClass">{{ academicYearForm.errors.end_date }}</small></label></div>
                 <button type="button" class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#11796f] hover:underline" @click="showBreakFields = !showBreakFields"><Plus v-if="!showBreakFields" class="size-3.5" /><X v-else class="size-3.5" />{{ showBreakFields ? 'Hide optional holiday periods' : 'Add optional summer and winter break dates' }}</button>
                 <div v-if="showBreakFields" class="grid gap-3 rounded-xl border border-[#dce6ed] bg-[#f8fafb] p-3 sm:grid-cols-2"><label class="block text-xs font-semibold text-[#536b7d]">Summer break starts<input v-model="academicYearForm.summer_break_start" type="date" :class="field"><small v-if="academicYearForm.errors.summer_break_start" :class="errorClass">{{ academicYearForm.errors.summer_break_start }}</small></label><label class="block text-xs font-semibold text-[#536b7d]">Summer break ends<input v-model="academicYearForm.summer_break_end" type="date" :min="academicYearForm.summer_break_start || academicYearForm.start_date" :class="field"><small v-if="academicYearForm.errors.summer_break_end" :class="errorClass">{{ academicYearForm.errors.summer_break_end }}</small></label><label class="block text-xs font-semibold text-[#536b7d]">Winter break starts<input v-model="academicYearForm.winter_break_start" type="date" :class="field"><small v-if="academicYearForm.errors.winter_break_start" :class="errorClass">{{ academicYearForm.errors.winter_break_start }}</small></label><label class="block text-xs font-semibold text-[#536b7d]">Winter break ends<input v-model="academicYearForm.winter_break_end" type="date" :min="academicYearForm.winter_break_start || academicYearForm.start_date" :class="field"><small v-if="academicYearForm.errors.winter_break_end" :class="errorClass">{{ academicYearForm.errors.winter_break_end }}</small></label><p class="text-xs leading-5 text-[#8293a0] sm:col-span-2">These dates are optional planning notes. Add individual holidays in the calendar when you need them to appear as events.</p></div>
                 <label class="flex cursor-pointer items-start gap-3 rounded-xl border border-[#dce6ed] p-3"><input v-model="academicYearForm.is_current" type="checkbox" :disabled="academicYears.length === 0" class="mt-0.5 size-4 rounded border-[#c7d3dc] accent-[#168f82] disabled:opacity-60"><span><span class="block text-sm font-semibold text-[#365168]">Make this the current academic year</span><span class="mt-0.5 block text-xs leading-5 text-[#8293a0]">{{ academicYears.length === 0 ? 'The first academic year is automatically marked current.' : academicYearForm.is_current ? 'The current-year marker will move from ' + (academicYears.find((year) => year.is_current)?.name ?? 'the existing year') + ' to this year.' : 'The existing current academic year will remain active until you change it.' }}</span></span></label><small v-if="academicYearForm.errors.is_current" :class="errorClass">{{ academicYearForm.errors.is_current }}</small>
-                <div class="flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" :disabled="academicYearForm.processing" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9] disabled:opacity-50" @click="closeAcademicYearModal">Cancel</button><button :disabled="academicYearForm.processing" class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#168f82] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#11796f] disabled:opacity-60"><span v-if="academicYearForm.processing" class="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><Plus v-else class="size-4" />{{ academicYearForm.processing ? 'Creating…' : 'Create academic year' }}</button></div></form>
+                <div class="flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" :disabled="academicYearForm.processing" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9] disabled:opacity-50" @click="closeAcademicYearModal">Cancel</button><button :disabled="academicYearForm.processing" class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#168f82] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#11796f] disabled:opacity-60"><span v-if="academicYearForm.processing" class="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><Pencil v-else-if="editingAcademicYearId" class="size-4" /><Plus v-else class="size-4" />{{ academicYearForm.processing ? 'Saving…' : editingAcademicYearId ? 'Save changes' : 'Create academic year' }}</button></div></form>
         </section></div>
+
+        <div v-if="showDeleteYearModal && yearToDelete" class="fixed inset-0 z-[95] flex items-end justify-center bg-[#10283c]/60 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="showDeleteYearModal = false"><section role="alertdialog" aria-modal="true" aria-labelledby="delete-year-title" class="w-full rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-lg sm:rounded-2xl sm:p-6"><div class="flex items-start gap-3"><span class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-700"><Trash2 class="size-5" /></span><div><p class="text-xs font-bold uppercase tracking-wide text-rose-700">Permanent action</p><h3 id="delete-year-title" class="mt-1 text-xl font-semibold text-[#17324d]">Delete {{ yearToDelete.name }}?</h3><p class="mt-2 text-sm leading-6 text-[#536b7d]">Deleting an academic year cannot be undone. Student attendance and academic records depend on their enrollment history.</p></div></div><div v-if="usageTotal(yearToDelete)" class="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4"><p class="text-sm font-semibold text-amber-950">Deletion is blocked while records are linked.</p><p class="mt-1 text-xs leading-5 text-amber-900">Move or remove the records below first. This keeps student history and timetable data intact.</p><ul class="mt-2 space-y-1 text-xs text-amber-950"><li v-for="item in usageDetails(yearToDelete)" :key="item">• {{ item }}</li></ul></div><div v-else class="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm leading-5 text-rose-900">No linked records were found. Confirm only if you are sure this school year was created by mistake.</div><p v-if="deletingAcademicYear.errors.academic_year" role="alert" class="mt-3 text-sm text-rose-700">{{ deletingAcademicYear.errors.academic_year }}</p><div class="mt-5 flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" :disabled="deletingAcademicYear.processing" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9]" @click="showDeleteYearModal = false">Cancel</button><button type="button" :disabled="usageTotal(yearToDelete) > 0 || deletingAcademicYear.processing" class="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-40" @click="deleteAcademicYear"><span v-if="deletingAcademicYear.processing" class="size-4 animate-spin rounded-full border-2 border-white/40 border-t-white"></span><Trash2 v-else class="size-4" />{{ deletingAcademicYear.processing ? 'Deleting…' : 'Delete academic year' }}</button></div></section></div>
 
         <div v-if="showHolidayModal" class="fixed inset-0 z-[80] flex items-end justify-center bg-[#10283c]/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-5" @click.self="showHolidayModal = false"><section role="dialog" aria-modal="true" aria-labelledby="holiday-form-title" class="max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-xl sm:rounded-2xl sm:p-6"><div class="flex items-start justify-between gap-3"><div><p class="text-xs font-bold uppercase tracking-wide text-[#168f82]">School calendar</p><h3 id="holiday-form-title" class="mt-1 text-xl font-semibold text-[#17324d]">{{ editingHolidayId ? 'Edit holiday' : 'Add holiday' }}</h3><p class="mt-1 text-sm text-[#708496]">Set a date or a date range, then choose whether it repeats yearly.</p></div><button type="button" aria-label="Close holiday form" class="rounded-lg p-2 text-[#708496] hover:bg-[#f1f5f7]" @click="showHolidayModal = false"><X class="size-5" /></button></div>
                 <form class="mt-5 space-y-4" @submit.prevent="saveHoliday"><label class="block text-sm font-medium text-[#365168]">Holiday name<input v-model="holidayForm.title" required maxlength="120" :class="field" placeholder="Winter break, Eid holiday, Independence Day"><small v-if="holidayForm.errors.title" :class="errorClass">{{ holidayForm.errors.title }}</small></label><div class="grid gap-3 sm:grid-cols-2"><div><label class="block text-sm font-medium text-[#365168]">Category<select v-model="holidayForm.holiday_category_id" required :class="field"><option v-for="category in categoryOptions" :key="category.value" :value="category.value">{{ category.label }}</option></select><small v-if="holidayForm.errors.holiday_category_id" :class="errorClass">{{ holidayForm.errors.holiday_category_id }}</small></label><button type="button" class="mt-2 text-xs font-semibold text-[#11796f] hover:underline" @click="showCategoryInput = !showCategoryInput">{{ showCategoryInput ? 'Cancel custom category' : '+ Add custom category' }}</button><div v-if="showCategoryInput" class="mt-2 rounded-xl border border-[#dce6ed] bg-[#f7fafb] p-3"><label class="block text-xs font-semibold text-[#536b7d]">Category name<input v-model="categoryForm.name" required maxlength="60" :class="field" placeholder="Sports day"><small v-if="categoryForm.errors.name" :class="errorClass">{{ categoryForm.errors.name }}</small></label><button type="button" :disabled="categoryForm.processing" class="mt-2 rounded-lg bg-[#17324d] px-3 py-2 text-xs font-semibold text-white disabled:opacity-60" @click="addCustomCategory">{{ categoryForm.processing ? 'Saving…' : 'Save category' }}</button></div></div><label class="text-sm font-medium text-[#365168]">Repeat<select v-model="holidayForm.recurrence" required :class="field"><option value="once">One time</option><option value="yearly">Every year</option></select><small v-if="holidayForm.errors.recurrence" :class="errorClass">{{ holidayForm.errors.recurrence }}</small></label><label class="text-sm font-medium text-[#365168]">Starts<input v-model="holidayForm.start_date" required type="date" :class="field"><small v-if="holidayForm.errors.start_date" :class="errorClass">{{ holidayForm.errors.start_date }}</small></label><label class="text-sm font-medium text-[#365168]">Ends<input v-model="holidayForm.end_date" required type="date" :min="holidayForm.start_date" :class="field"><small v-if="holidayForm.errors.end_date" :class="errorClass">{{ holidayForm.errors.end_date }}</small></label></div><p v-if="holidayForm.recurrence === 'yearly'" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]"><Repeat class="mr-1 inline size-3.5" />This event repeats using the same month and day every year and is shared across academic years.</p><p v-else-if="selectedYear" class="rounded-lg bg-[#f2f7f8] p-3 text-xs leading-5 text-[#536b7d]">This one-time holiday will be saved for <strong>{{ selectedYear.name }}</strong>.</p><label class="block text-sm font-medium text-[#365168]">Notes <span class="font-normal text-[#8293a0]">Optional</span><textarea v-model="holidayForm.notes" rows="2" maxlength="2000" :class="field" placeholder="School notice or details for staff"></textarea><small v-if="holidayForm.errors.notes" :class="errorClass">{{ holidayForm.errors.notes }}</small></label><div class="flex flex-col-reverse gap-2 border-t border-[#edf1f4] pt-4 sm:flex-row sm:justify-end"><button type="button" class="rounded-xl px-4 py-2.5 text-sm font-semibold text-[#5c7182] hover:bg-[#f4f7f9]" @click="showHolidayModal = false">Cancel</button><button :disabled="holidayForm.processing" class="rounded-xl bg-[#168f82] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{{ holidayForm.processing ? 'Saving…' : editingHolidayId ? 'Save holiday' : 'Add holiday' }}</button></div></form>

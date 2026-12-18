@@ -1,9 +1,13 @@
 <?php
 
 use App\Http\Controllers\Auth\EmailVerificationNotificationController;
+use App\Http\Controllers\AttendanceController;
+use App\Http\Controllers\AttendanceReportController;
+use App\Http\Controllers\ResultController;
 use App\Http\Controllers\DeveloperController;
 use App\Http\Controllers\PromotionTransferController;
 use App\Http\Controllers\SchoolApplicationController;
+use App\Http\Controllers\SchoolBrandController;
 use App\Http\Controllers\SchoolDashboardController;
 use App\Http\Controllers\SchoolInvitationController;
 use App\Http\Controllers\SchoolSetupController;
@@ -24,8 +28,11 @@ Route::get('/', function () {
     ]);
 })->name('home');
 
-Route::get('/admin/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->name('admin.login');
-Route::get('/developer/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->name('developer.login');
+Route::get('/verify/report/{school}/{exam}/{enrollment}/{digest}', [ResultController::class, 'verifyReport'])
+    ->whereNumber(['school', 'exam', 'enrollment'])->where('digest', '[a-f0-9]{64}')->middleware('signed')->name('results.verify');
+
+Route::get('/admin/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->middleware('guest')->name('admin.login');
+Route::get('/developer/login', fn () => Inertia::render('auth/Login', ['canResetPassword' => true, 'status' => session('status')]))->middleware('guest')->name('developer.login');
 
 Route::get('/school-application', [SchoolApplicationController::class, 'create'])->name('school-application.create');
 Route::post('/school-application', [SchoolApplicationController::class, 'store'])->middleware('throttle:5,1')->name('school-application.store');
@@ -34,6 +41,54 @@ Route::get('/school-admin/invitation/{token}', [SchoolInvitationController::clas
 Route::post('/school-admin/invitation/{token}', [SchoolInvitationController::class, 'accept'])->middleware('throttle:5,1')->name('school-invitation.store');
 
 Route::middleware(['auth', 'verified'])->group(function () {
+    Route::get('/school-brand/logo', [SchoolBrandController::class, 'logo'])->middleware('role:school_admin,teacher,student')->name('school.brand.logo');
+    Route::middleware('role:school_admin')->prefix('admin/school-settings')->name('admin.school-settings.')->controller(SchoolBrandController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::post('/', 'update')->name('update');
+    });
+    Route::prefix('admin/results')->middleware('role:school_admin')->name('admin.results.')->controller(ResultController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/report/{exam}/{enrollment}', 'reportPage')->whereNumber(['exam', 'enrollment'])->name('report');
+        Route::post('/exams', 'saveExam')->name('exams.store');
+        Route::put('/exams/{exam}', 'saveExam')->whereNumber('exam')->name('exams.update');
+        Route::post('/exams/{exam}/subjects', 'saveAssessment')->whereNumber('exam')->name('subjects.store');
+        Route::post('/exams/{exam}/subjects/import', 'importAssessments')->whereNumber('exam')->name('subjects.import');
+        Route::post('/exams/{exam}/sync-students', 'syncExamStudents')->whereNumber('exam')->name('students.sync');
+        Route::put('/exams/{exam}/subjects/{assessment}', 'saveAssessment')->whereNumber(['exam', 'assessment'])->name('subjects.update');
+        Route::post('/subjects/{assessment}/sync', 'sync')->whereNumber('assessment')->name('subjects.sync');
+        Route::post('/exams/{exam}/publication', 'publish')->whereNumber('exam')->name('publication');
+        Route::delete('/setup/{kind}/{id}', 'destroy')->whereIn('kind', ['exam', 'assessment'])->whereNumber('id')->name('destroy');
+        Route::get('/subjects/{assessment}/export', 'export')->whereNumber('assessment')->name('export');
+        Route::get('/entries/{entry}/history', 'history')->whereNumber('entry')->name('history');
+    });
+    Route::prefix('results-api')->middleware('role:school_admin,teacher,student')->name('results.')->controller(ResultController::class)->group(function () {
+        Route::get('/my-results', 'myResults')->name('mine');
+        Route::get('/teaching', 'teacherAssessments')->name('teaching');
+        Route::get('/subjects/{assessment}', 'register')->whereNumber('assessment')->name('register');
+        Route::put('/subjects/{assessment}/marks', 'saveMarks')->whereNumber('assessment')->name('marks');
+        Route::put('/reports/{exam}/{enrollment}', 'saveStudent')->whereNumber(['exam', 'enrollment'])->middleware('role:school_admin')->name('student.save');
+        Route::get('/reports/{exam}/{enrollment}', 'report')->whereNumber(['exam', 'enrollment'])->name('report');
+        Route::get('/corrections', 'requests')->name('corrections.index');
+        Route::post('/entries/{entry}/corrections', 'requestCorrection')->whereNumber('entry')->middleware('throttle:20,1')->name('corrections.store');
+        Route::post('/corrections/{correction}/review', 'reviewRequest')->whereNumber('correction')->name('corrections.review');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/attendance/reports')->name('admin.attendance.reports.')->controller(AttendanceReportController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/export', 'export')->name('export');
+    });
+    Route::middleware('role:school_admin')->prefix('admin/attendance/leaves')->name('admin.attendance.leaves.')->controller(\App\Http\Controllers\AttendanceLeaveController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/people', 'people')->name('people');
+        Route::post('/', 'store')->name('store');
+        Route::post('/{leave}/cancel', 'cancel')->whereNumber('leave')->name('cancel');
+    });
+    Route::prefix('admin/attendance/{kind}')->whereIn('kind', ['staff', 'student'])->middleware('role:school_admin')->name('admin.attendance.')->controller(AttendanceController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::post('/', 'save')->name('save');
+        Route::get('/export', 'export')->name('export');
+        Route::get('/history/{person}', 'history')->whereNumber('person')->name('history');
+        Route::delete('/{record}', 'destroy')->whereNumber('record')->name('destroy');
+    });
     Route::get('/subscription', [SchoolSubscriptionController::class, 'show'])->middleware('role:school_admin,student,teacher')->name('subscription.show');
     Route::post('/subscription/renew', [SchoolSubscriptionController::class, 'store'])->middleware(['role:school_admin', 'throttle:5,1'])->name('subscription.renew');
     Route::get('/subscription/receipts/{renewal}', [SchoolSubscriptionController::class, 'receipt'])->middleware('role:school_admin')->name('subscription.receipt');
@@ -96,6 +151,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/generate', 'generate')->name('generate');
     });
     Route::get('/admin/pages/{page}', function (string $page) {
+        if (in_array($page, ['attendance', 'staff-attendance'], true)) {
+            return redirect()->route('admin.attendance.index', ['kind' => $page === 'attendance' ? 'student' : 'staff']);
+        }
         if ($page === 'calendar') {
             return redirect()->route('admin.setup.index');
         }
@@ -116,6 +174,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
         }
         if ($page === 'timetable') {
             return redirect()->route('admin.timetable.index');
+        }
+        if ($page === 'settings') {
+            return redirect()->route('admin.school-settings.index');
+        }
+        if ($page === 'attendance-reports') {
+            return redirect()->route('admin.attendance.reports.index');
+        }
+        if (in_array($page, ['exams', 'marks', 'results'], true)) {
+            return redirect()->route('admin.results.index', ['tab' => $page === 'results' ? 'reports' : 'register']);
         }
 
         $titles = [
@@ -139,6 +206,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('/', 'index')->name('index');
         Route::post('/academic-years', 'storeAcademicYear')->name('academic-years.store');
         Route::put('/academic-years/{academicYear}', 'updateAcademicYear')->name('academic-years.update');
+        Route::delete('/academic-years/{academicYear}', 'destroyAcademicYear')->name('academic-years.destroy');
         Route::post('/holidays', 'storeHoliday')->name('holidays.store');
         Route::post('/holidays/categories', 'storeHolidayCategory')->name('holidays.categories.store');
         Route::put('/holidays/{holiday}', 'updateHoliday')->whereNumber('holiday')->name('holidays.update');

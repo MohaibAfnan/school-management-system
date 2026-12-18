@@ -24,6 +24,7 @@ class SchoolSetupController extends Controller
     {
         $school = $this->school($request);
         $academicYears = $school->academicYears()->orderByDesc('start_date')->get();
+        $academicYears->each(fn (AcademicYear $year) => $year->setAttribute('usage', $this->academicYearUsage($school, $year)));
         $requestedYearId = $request->integer('academic_year_id');
         $selectedYear = $requestedYearId
             ? $academicYears->firstWhere('id', $requestedYearId)
@@ -157,14 +158,62 @@ class SchoolSetupController extends Controller
         $data = $this->validateAcademicYear($request, $school, $academicYear->id);
 
         DB::transaction(function () use ($school, $academicYear, $data): void {
+            if (DB::table('result_exams')->where('school_id', $school->id)->where('academic_year_id', $academicYear->id)
+                ->where(fn ($query) => $query->whereDate('exam_date', '<', $data['start_date'])->orWhereDate('exam_date', '>', $data['end_date']))->exists()) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['start_date' => 'These dates would exclude an existing exam. Keep all exam dates inside the academic year.']);
+            }
             if ($data['is_current']) {
                 $school->academicYears()->whereKeyNot($academicYear->id)->update(['is_current' => false]);
+            } elseif ($academicYear->is_current) {
+                $replacement = $school->academicYears()->whereKeyNot($academicYear->id)->orderByDesc('start_date')->first();
+                if (! $replacement) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'is_current' => 'This is the only academic year. Keep it current or add another year first.',
+                    ]);
+                }
+                $replacement->update(['is_current' => true]);
             }
 
             $academicYear->update($data);
         });
 
         return back()->with('success', 'Academic year updated.');
+    }
+
+    public function destroyAcademicYear(Request $request, AcademicYear $academicYear): RedirectResponse
+    {
+        $school = $this->school($request);
+        abort_unless($academicYear->school_id === $school->id, 404);
+
+        $replacementId = DB::transaction(function () use ($school, $academicYear): ?int {
+            $year = $school->academicYears()->lockForUpdate()->findOrFail($academicYear->id);
+            $usage = $this->academicYearUsage($school, $year);
+            $linkedCount = array_sum($usage);
+
+            if ($linkedCount > 0) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'academic_year' => "This year still has $linkedCount linked records. Move or remove its enrollments, movements, assignments, timetable data, and one-time holidays before deleting it.",
+                ]);
+            }
+
+            $wasCurrent = $year->is_current;
+            $year->delete();
+
+            if (! $wasCurrent) {
+                return null;
+            }
+
+            $replacement = $school->academicYears()->orderByDesc('start_date')->first();
+            $replacement?->update(['is_current' => true]);
+
+            return $replacement?->id;
+        });
+
+        $redirect = $replacementId
+            ? redirect()->route('admin.setup.index', ['academic_year_id' => $replacementId])
+            : redirect()->route('admin.setup.index');
+
+        return $redirect->with('success', 'Academic year deleted.');
     }
 
     public function storeClass(Request $request): RedirectResponse
@@ -269,6 +318,26 @@ class SchoolSetupController extends Controller
             'winter_break_end' => ['nullable', 'date', 'after_or_equal:winter_break_start'],
             'is_current' => ['required', 'boolean'],
         ]);
+    }
+
+    private function academicYearUsage(School $school, AcademicYear $year): array
+    {
+        $schoolId = $school->id;
+        $yearId = $year->id;
+
+        return [
+            'student_enrollments' => DB::table('student_enrollments')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'student_movements' => DB::table('student_movements')->where('school_id', $schoolId)
+                ->where(fn ($query) => $query->where('from_academic_year_id', $yearId)->orWhere('to_academic_year_id', $yearId))->count(),
+            'teaching_assignments' => DB::table('teaching_assignments')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'class_teacher_assignments' => DB::table('class_teacher_assignments')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'holidays' => DB::table('school_holidays')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'result_exams' => DB::table('result_exams')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'timetable_settings' => DB::table('school_timetable_settings')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'timetable_periods' => DB::table('school_timetable_periods')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'timetable_requirements' => DB::table('school_timetable_requirements')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+            'timetable_entries' => DB::table('school_timetable_entries')->where('school_id', $schoolId)->where('academic_year_id', $yearId)->count(),
+        ];
     }
 
     private function validateHoliday(Request $request, School $school): array

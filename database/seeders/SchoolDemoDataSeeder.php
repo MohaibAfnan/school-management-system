@@ -2,26 +2,21 @@
 
 namespace Database\Seeders;
 
-use App\Models\AcademicYear;
 use App\Models\ClassTeacherAssignment;
 use App\Models\Guardian;
 use App\Models\School;
-use App\Models\SchoolClass;
-use App\Models\SchoolStaffProfile;
 use App\Models\Student;
 use App\Models\StudentEnrollment;
-use App\Models\Subject;
 use App\Models\TeachingAssignment;
-use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 class SchoolDemoDataSeeder extends Seeder
 {
-    public function run(): void
+    public function run(?int $targetSchoolId = null): void
     {
-        $schoolId = env('DEMO_SCHOOL_ID');
+        $schoolId = $targetSchoolId ?? env('DEMO_SCHOOL_ID');
         $school = $schoolId
             ? School::query()->findOrFail($schoolId)
             : School::query()->whereHas('users.schoolMemberships', fn ($query) => $query->where('role', 'school_admin')->where('is_active', true))->first();
@@ -35,10 +30,11 @@ class SchoolDemoDataSeeder extends Seeder
                 ?? $school->academicYears()->orderByDesc('start_date')->first();
 
             if (! $year) {
+                $startYear = (int) now('Asia/Karachi')->format('n') >= 3 ? (int) now('Asia/Karachi')->format('Y') : (int) now('Asia/Karachi')->format('Y') - 1;
                 $year = $school->academicYears()->create([
-                    'name' => '2026-2027',
-                    'start_date' => '2026-08-01',
-                    'end_date' => '2027-06-30',
+                    'name' => $startYear.'-'.($startYear + 1),
+                    'start_date' => $startYear.'-03-01',
+                    'end_date' => Carbon::create($startYear + 1, 3, 1)->subDay()->toDateString(),
                     'is_current' => true,
                 ]);
             }
@@ -102,6 +98,7 @@ class SchoolDemoDataSeeder extends Seeder
             );
             $teachers = collect($teacherDefinitions)->map(function (array $definition, int $index) use ($school, $teacherCategory) {
                 [$first, $last, $designation, $department] = $definition;
+
                 return $school->staffProfiles()->firstOrCreate(
                     ['employee_number' => 'DEMO-T-'.str_pad((string) ($index + 1), 3, '0', STR_PAD_LEFT)],
                     [
@@ -168,20 +165,22 @@ class SchoolDemoDataSeeder extends Seeder
                         $rollNumber = str_pad((string) $sequence++, 2, '0', STR_PAD_LEFT).$prefix;
                         $placement = StudentEnrollment::query()->where('school_id', $school->id)
                             ->where('academic_year_id', $year->id)->where('roll_number', $rollNumber)->first();
-                        if ($placement) continue;
+                        if ($placement) {
+                            continue;
+                        }
 
                         $student = Student::query()->create([
-                                'school_id' => $school->id,
-                                'first_name' => $firstName,
-                                'last_name' => $lastName,
-                                'date_of_birth' => Carbon::parse($year->start_date)->subYears($classIndex === 0 ? 5 : 6 + $classIndex)->toDateString(),
-                                'gender' => ($studentInSection + $classIndex) % 2 === 0 ? 'female' : 'male',
-                                'admission_date' => $year->start_date,
-                                'admission_type' => 'new',
-                                'identification_number' => 'DEMO-'.$rollNumber,
-                                'nationality' => 'Pakistani',
-                                'status' => 'active',
-                            ]);
+                            'school_id' => $school->id,
+                            'first_name' => $firstName,
+                            'last_name' => $lastName,
+                            'date_of_birth' => Carbon::parse($year->start_date)->subYears($classIndex === 0 ? 5 : 6 + $classIndex)->toDateString(),
+                            'gender' => ($studentInSection + $classIndex) % 2 === 0 ? 'female' : 'male',
+                            'admission_date' => $year->start_date,
+                            'admission_type' => 'new',
+                            'identification_number' => 'DEMO-'.$rollNumber,
+                            'nationality' => 'Pakistani',
+                            'status' => 'active',
+                        ]);
                         StudentEnrollment::query()->create([
                             'school_id' => $school->id,
                             'student_id' => $student->id,

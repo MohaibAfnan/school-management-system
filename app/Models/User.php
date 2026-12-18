@@ -99,4 +99,14 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
             ->whereIn('role', $roles)
             ->exists();
     }
+
+    public function workspaceRoute(): ?string
+    {
+        return match ($this->role) {
+            'platform_admin' => 'developer.dashboard',
+            'school_admin' => 'admin.dashboard',
+            'student', 'teacher' => 'dashboard',
+            default => null,
+        };
+    }
 }

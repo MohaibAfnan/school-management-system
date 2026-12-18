@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { Component } from 'vue';
 import { Head, Link, router, usePage } from '@inertiajs/vue3';
-import { Menu, X, GraduationCap, UsersRound, CalendarDays, BookOpen, Clock3, UserRoundCog, ClipboardCheck, FileSpreadsheet, Wallet, ContactRound, ArrowLeftRight, Megaphone, LibraryBig, Bus, BedDouble, Boxes, Banknote, Award, BarChart3, ShieldCheck, ScrollText, CircleHelp, Settings, Search, LogOut, ChevronRight } from '@lucide/vue';
+import { Menu, X, GraduationCap, UsersRound, CalendarDays, BookOpen, Clock3, UserRoundCog, ClipboardCheck, Wallet, ContactRound, ArrowLeftRight, Megaphone, LibraryBig, Bus, BedDouble, Boxes, Banknote, Award, BarChart3, ShieldCheck, ScrollText, CircleHelp, Settings, Search, LogOut, ChevronRight } from '@lucide/vue';
 import AppLogo from '@/components/AppLogo.vue';
 
 const props = withDefaults(defineProps<{ title: string; schoolName?: string }>(), { schoolName: 'School workspace' });
@@ -19,18 +19,17 @@ const navigation: { label: string; items: { label: string; href: string; icon: C
         { label: 'Students', href: '/admin/students', icon: UsersRound, keywords: 'learners pupils student records' },
         { label: 'Parents & guardians', href: '/admin/pages/parents', icon: ContactRound, keywords: 'family contacts' },
         { label: 'Staff & teachers', href: '/admin/staff', icon: UserRoundCog, keywords: 'employees faculty teachers' },
-        { label: 'Staff attendance', href: '/admin/pages/staff-attendance', icon: ClipboardCheck, keywords: 'teacher check in' },
+        { label: 'Staff attendance', href: '/admin/attendance/staff', icon: ClipboardCheck, keywords: 'teacher check in' },
         { label: 'Promotion & transfers', href: '/admin/transfers', icon: ArrowLeftRight, keywords: 'promote class move student rollover' },
     ] },
     { label: 'Academics', items: [
         { label: 'Academic setup', href: '/admin/setup', icon: CalendarDays, keywords: 'school year calendar holidays events province zone' },
         { label: 'Teaching assignments', href: '/admin/teaching-assignments', icon: UserRoundCog, keywords: 'assign teachers subjects class section' },
         { label: 'Timetable', href: '/admin/timetable', icon: Clock3, keywords: 'schedule periods weekly lesson planner' },
-        { label: 'Student attendance', href: '/admin/pages/attendance', icon: ClipboardCheck, keywords: 'absence present absent' },
-        { label: 'Attendance reports', href: '/admin/pages/attendance-reports', icon: BarChart3, keywords: 'absence statistics' },
-        { label: 'Exams', href: '/admin/pages/exams', icon: FileSpreadsheet, keywords: 'assessment test' },
-        { label: 'Enter marks', href: '/admin/pages/marks', icon: FileSpreadsheet, keywords: 'grades scores' },
-        { label: 'Results & report cards', href: '/admin/pages/results', icon: Award, keywords: 'grades transcript' },
+        { label: 'Student attendance', href: '/admin/attendance/student', icon: ClipboardCheck, keywords: 'absence present absent' },
+        { label: 'Leave management', href: '/admin/attendance/leaves', icon: CalendarDays, keywords: 'student staff teacher sick annual casual leave request' },
+        { label: 'Attendance reports', href: '/admin/attendance/reports', icon: BarChart3, keywords: 'absence statistics arrival departure' },
+        { label: 'Results & report cards', href: '/admin/results', icon: Award, keywords: 'exams assessment marks grades scores transcript corrections' },
     ] },
     { label: 'School operations', items: [
         { label: 'Fees & fee structure', href: '/admin/pages/fees', icon: Wallet, keywords: 'tuition charges' },
@@ -49,7 +48,7 @@ const navigation: { label: string; items: { label: string; href: string; icon: C
         { label: 'Reports', href: '/admin/pages/reports', icon: BarChart3 },
         { label: 'User access', href: '/admin/pages/user-access', icon: ShieldCheck },
         { label: 'Audit log', href: '/admin/pages/audit-log', icon: ScrollText },
-        { label: 'School settings', href: '/admin/pages/settings', icon: Settings },
+        { label: 'School settings', href: '/admin/school-settings', icon: Settings },
         { label: 'Help & support', href: '/admin/pages/help', icon: CircleHelp },
     ] },
 ];
@@ -129,7 +128,7 @@ function handleSearchKeydown(event: KeyboardEvent) {
                             :class="activeUrl === item.href ? 'bg-[#e8f5f2] text-[#11796f]' : 'text-[#536b7d] hover:bg-[#f4f7f9] hover:text-[#17324d]'">
                             <component :is="item.icon" class="size-[17px] shrink-0" />
                             <span class="min-w-0 flex-1">{{ item.label }}</span>
-                            <span v-if="!['/admin/setup', '/admin/classes', '/admin/students', '/admin/staff', '/admin/subjects', '/admin/teaching-assignments', '/admin/timetable', '/admin/transfers', '/subscription'].includes(item.href)" class="rounded-md bg-[#f1f4f6] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#8b9ba7]">Soon</span>
+                            <span v-if="!['/admin/setup', '/admin/classes', '/admin/students', '/admin/staff', '/admin/subjects', '/admin/teaching-assignments', '/admin/timetable', '/admin/transfers', '/admin/attendance/staff', '/admin/attendance/student', '/admin/attendance/leaves', '/admin/attendance/reports', '/admin/results', '/admin/school-settings', '/subscription'].includes(item.href)" class="rounded-md bg-[#f1f4f6] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#8b9ba7]">Soon</span>
                         </Link>
                     </div>
                 </section>

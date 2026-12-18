@@ -35,7 +35,7 @@ class School extends Model
     }
 
     protected $fillable = [
-        'name', 'slug', 'email', 'phone', 'address', 'city', 'province', 'education_zone', 'country', 'status',
+        'name', 'slug', 'email', 'phone', 'address', 'city', 'province', 'education_zone', 'country', 'status', 'logo_path',
     ];
 
     protected function casts(): array

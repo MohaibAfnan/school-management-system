@@ -18,14 +18,17 @@ class RoleBasedLoginResponse implements LoginResponse
             return redirect()->route('login')->withErrors(['email' => 'This account is inactive. Contact your school administrator.']);
         }
 
-        $path = match ($user?->role) {
-            'platform_admin' => route('developer.dashboard', absolute: false),
-            'school_admin' => route('admin.dashboard', absolute: false),
-            default => route('dashboard', absolute: false),
-        };
+        $workspaceRoute = $user->workspaceRoute();
+        if (! $workspaceRoute) {
+            auth()->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return redirect()->route('login')->withErrors(['email' => 'This account has no active workspace role. Contact your administrator.']);
+        }
 
         $request->session()->forget('url.intended');
 
-        return redirect($path);
+        return redirect()->route($workspaceRoute);
     }
 }
